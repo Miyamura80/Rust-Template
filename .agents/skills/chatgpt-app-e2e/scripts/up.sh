@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Idempotent bring-up of the persistent e2e stack for THIS repo:
+#   build appctl, mint an API key on a throwaway SQLite DB, start `appctl serve`
+#   (REST /api/v1 + MCP /mcp, auth forced on), then write the app's Codex config.
+# Xvfb + the app are NOT started here: xvfb-run + pw_scenario.mjs own them per test.
+# Safe to re-run: only starts what's down.
+set -u
+source "$(dirname "$0")/lib.sh"
+
+# 1) the binary under test (no-op when up to date; honors CARGO_TARGET_DIR)
+if [ "${E2E_SKIP_BUILD:-0}" != 1 ]; then
+  log "cargo build -p appctl"
+  ( cd "$REPO" && cargo build -q -p appctl ) || { log "FATAL cargo build"; exit 1; }
+fi
+[ -x "$APPCTL" ] || { log "FATAL no appctl at $APPCTL (set APPCTL or CARGO_TARGET_DIR)"; exit 1; }
+
+# 2) an API key for the e2e user, minted once with the CLI-only api_key_create
+# (whoever runs appctl owns the DB; the key never travels over the network).
+# Unrestricted scopes: the app calls note_create / note_delete back through /mcp.
+mint_key(){
+  log "minting e2e API key (appctl call api_key_create)"
+  appctl_env "$APPCTL" call api_key_create \
+      --args "{\"user_id\":\"$E2E_USER_ID\",\"name\":\"chatgpt-app-e2e\"}" \
+    | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).api_key))' \
+    > "$API_KEY_FILE" || { log "FATAL api_key_create"; rm -f "$API_KEY_FILE"; exit 1; }
+  chmod 600 "$API_KEY_FILE"
+  grep -q '^sk_' "$API_KEY_FILE" || { log "FATAL: api_key_create produced no key"; rm -f "$API_KEY_FILE"; exit 1; }
+}
+[ -s "$API_KEY_FILE" ] || mint_key
+
+# 3) appctl serve on the e2e DB. dev_env stays the default; auth is forced on so
+# the host authenticates exactly like a deployed client would.
+if ! is_up_http "$SRV_URL/healthz"; then
+  log "server down -> starting appctl serve on :$SRV_PORT"
+  start_detached rust-server \
+    "cd $REPO && exec env APP__DATABASE__URL='$E2E_DB_URL' APP__AUTH__ENABLED=true $APPCTL serve --host 127.0.0.1 --port $SRV_PORT"
+  wait_http "$SRV_URL/healthz" 60 1 && log "server healthy" || { log "FATAL server"; tail -12 "$E2E_HOME/rust-server.log"; exit 1; }
+fi
+
+# 4) the cached key must still authenticate (a dropped DB leaves a stale key file)
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$SRV_URL/api/v1/commands/note_list" \
+  -H "X-API-KEY: $(cat "$API_KEY_FILE")" -H 'content-type: application/json' -d '{}')"
+if [ "$code" = 401 ]; then mint_key; fi
+
+# 5) point the ChatGPT app's Codex agent at OpenRouter (GPT Luna) + appctl's /mcp
+bash "$SCRIPT_DIR/configure_chatgpt.sh" || { log "FATAL configure_chatgpt"; exit 1; }
+
+log "STACK READY"
+printf 'healthz:%s note_list:%s\n' \
+  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "$SRV_URL/healthz")" \
+  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 -X POST "$SRV_URL/api/v1/commands/note_list" \
+      -H "X-API-KEY: $(cat "$API_KEY_FILE")" -H 'content-type: application/json' -d '{}')"

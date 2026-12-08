@@ -1,0 +1,22 @@
+{
+	"prompt": "show my appctl notes",
+	"seed": "seed_notes.sh",
+	"plan": [{ "match": "note_list" }],
+	"app_uri": "ui://appctl/notes",
+	"expect": {
+		"tool_called": "note_list",
+		"tools_not_called": ["note_create"],
+		"round_trip": true,
+		"app_rendered": true,
+		"dom_contains": ["e2e-seed-note", "e2e-delete-target"],
+		"interaction_rendered": true
+	},
+	"interact": {
+		"fill": {
+			"selector": "input[aria-label='New note']",
+			"value": "e2e-added-{{run}}"
+		},
+		"click": { "selector": "button[type=submit]" },
+		"expect_dom_contains": ["e2e-added-{{run}}", "e2e-seed-note"]
+	}
+}
