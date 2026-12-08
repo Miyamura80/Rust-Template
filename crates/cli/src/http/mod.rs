@@ -12,6 +12,7 @@ mod auth;
 mod handlers;
 mod idempotency;
 pub(crate) use idempotency::spawn_sweeper;
+mod oauth;
 mod problem;
 mod rate_limit;
 
@@ -20,9 +21,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
-    http::{HeaderValue, StatusCode},
+    http::{header, HeaderValue, StatusCode},
+    middleware::from_fn_with_state,
     routing::{get, post},
-    Router,
+    Json, Router,
 };
 use engine::{AppContext, CommandRegistry};
 use tower_http::{
@@ -48,6 +50,8 @@ pub struct ServeSettings {
     /// `None` = no rate limiting (the default for tests and embedding;
     /// [`ServeSettings::from_config`] turns it on unless config says off).
     pub rate_limit: Option<app_config::RateLimitConfig>,
+    /// OAuth resource-server mode for `/mcp`; `None` = API keys only.
+    oauth: Option<Arc<oauth::ResourceServer>>,
 }
 
 impl Default for ServeSettings {
@@ -56,21 +60,41 @@ impl Default for ServeSettings {
             request_timeout: Duration::from_secs(30),
             cors_allow_origins: Vec::new(),
             rate_limit: None,
+            oauth: None,
         }
     }
 }
 
 impl ServeSettings {
     /// Project the loaded config into serve-time settings. A `0` (or absent)
-    /// timeout falls back to 30s rather than 408-ing instantly.
-    pub fn from_config(cfg: &app_config::AppConfig) -> Self {
+    /// timeout falls back to 30s rather than 408-ing instantly. `Err` names
+    /// the setting that cannot work (an incomplete `oauth.*` block).
+    pub fn from_config(cfg: &app_config::AppConfig) -> Result<Self, String> {
         let server = &cfg.server;
         let secs = server.request_timeout_secs.filter(|&s| s > 0).unwrap_or(30);
-        Self {
+        let oauth = oauth::ResourceServer::from_config(&cfg.oauth)?;
+        if oauth.is_some() && !cfg.auth_enabled() {
+            return Err("oauth.enabled needs auth on; set auth.enabled: true".into());
+        }
+        Ok(Self {
             request_timeout: Duration::from_secs(secs),
             cors_allow_origins: server.cors_allow_origins.clone(),
             rate_limit: Some(cfg.rate_limit.clone()),
-        }
+            oauth: oauth.map(Arc::new),
+        })
+    }
+
+    /// Turn on OAuth resource-server mode with a fixed JWKS (no network).
+    #[cfg(test)]
+    pub(crate) fn with_oauth(
+        mut self,
+        cfg: &app_config::OAuthConfig,
+        jwks: jsonwebtoken::jwk::JwkSet,
+    ) -> Self {
+        self.oauth = Some(Arc::new(
+            oauth::ResourceServer::with_jwks(cfg, jwks).unwrap(),
+        ));
+        self
     }
 }
 
@@ -103,28 +127,53 @@ pub fn build_app(state: AppState, settings: &ServeSettings) -> Router {
     let commands = Router::new()
         .route("/commands", get(list_commands))
         .route("/commands/{name}", post(run_command));
-    // Everything that runs commands sits behind the API-key check, then the
+    // Everything that runs commands sits behind authentication, then the
     // per-subject rate limit (the last `route_layer` runs first).
-    let mut protected = mount_mcp(Router::new().nest("/api/v1", commands), &state);
-    if let Some(rl) = settings
+    let limiter = settings
         .rate_limit
         .as_ref()
         .and_then(rate_limit::RateLimiter::from_config)
-    {
-        protected = protected.route_layer(axum::middleware::from_fn_with_state(
-            Arc::new(rl),
-            rate_limit::limit,
-        ));
+        .map(Arc::new);
+    let limited = |r: Router<AppState>| match &limiter {
+        Some(rl) => r.route_layer(from_fn_with_state(rl.clone(), rate_limit::limit)),
+        None => r,
+    };
+    let api_key = from_fn_with_state(state.clone(), auth::require_api_key);
+    let mut protected =
+        limited(Router::new().nest("/api/v1", commands)).route_layer(api_key.clone());
+    if let Some(mcp) = mount_mcp(&state) {
+        let mcp = limited(mcp);
+        protected = protected.merge(match &settings.oauth {
+            Some(rs) => mcp.route_layer(from_fn_with_state(
+                auth::McpGate {
+                    st: state.clone(),
+                    oauth: rs.clone(),
+                },
+                auth::require_mcp_auth,
+            )),
+            None => mcp.route_layer(api_key),
+        });
     }
-    let protected = protected.route_layer(axum::middleware::from_fn_with_state(
-        state.clone(),
-        auth::require_api_key,
-    ));
 
-    Router::new()
+    let mut app = Router::new()
         .route("/healthz", get(healthz))
-        .route("/api/v1/config", get(get_config))
-        .merge(protected)
+        .route("/api/v1/config", get(get_config));
+    // RFC 9728 metadata: public, at the path-suffixed and root well-known URIs.
+    if let Some(rs) = &settings.oauth {
+        for path in rs.metadata_paths() {
+            let rs = rs.clone();
+            app = app.route(
+                path,
+                get(move || async move {
+                    (
+                        [(header::CACHE_CONTROL, "public, max-age=3600")],
+                        Json(rs.metadata().clone()),
+                    )
+                }),
+            );
+        }
+    }
+    app.merge(protected)
         // Cross-cutting middleware, never in engine.
         .layer(TraceLayer::new_for_http())
         .layer(cors_layer(&settings.cors_allow_origins))
@@ -138,15 +187,15 @@ pub fn build_app(state: AppState, settings: &ServeSettings) -> Router {
 /// Mount the MCP streamable-HTTP service at `/mcp` (same process, port,
 /// middleware stack and state as the REST API).
 #[cfg(feature = "mcp")]
-fn mount_mcp(router: Router<AppState>, state: &AppState) -> Router<AppState> {
+fn mount_mcp(state: &AppState) -> Option<Router<AppState>> {
     let (options, http) = crate::mcp::options();
     let svc = app_mcp::streamable_http(state.caps.clone(), state.registry.clone(), options, http);
-    router.nest_service("/mcp", svc)
+    Some(Router::new().nest_service("/mcp", svc))
 }
 
 #[cfg(not(feature = "mcp"))]
-fn mount_mcp(router: Router<AppState>, _state: &AppState) -> Router<AppState> {
-    router
+fn mount_mcp(_state: &AppState) -> Option<Router<AppState>> {
+    None
 }
 
 /// Bind and serve until SIGTERM/SIGINT, then shut down gracefully. Startup
@@ -209,5 +258,7 @@ mod tests;
 mod tests_auth;
 #[cfg(test)]
 mod tests_idempotency;
+#[cfg(test)]
+mod tests_oauth;
 #[cfg(test)]
 mod tests_rate_limit;
