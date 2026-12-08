@@ -12,6 +12,7 @@ session-*.md
 node_modules/
 docs/node_modules/
 dist/
+!crates/mcp/apps/*/dist/
 docs/.vite/
 
 # Rust

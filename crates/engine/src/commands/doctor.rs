@@ -127,7 +127,11 @@ fn check_production_safety() -> Check {
             "CORS is permissive; set server.cors_allow_origins",
         );
     }
-    Check::new("production_safety", CheckStatus::Pass, "auth on, CORS allowlist set")
+    Check::new(
+        "production_safety",
+        CheckStatus::Pass,
+        "auth on, CORS allowlist set",
+    )
 }
 
 async fn check_database(cx: &Ctx<'_>) -> Check {

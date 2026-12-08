@@ -104,11 +104,14 @@ dependencies = [
 name = "app-mcp"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "engine",
  "http",
  "http-body-util",
+ "inventory",
  "rmcp",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -2073,6 +2076,7 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
+ "url",
  "uuid",
 ]
 

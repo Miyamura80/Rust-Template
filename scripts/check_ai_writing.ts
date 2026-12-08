@@ -16,7 +16,13 @@ const ROOT_SKIP_DIRS = new Set([
 	"coverage",
 ]);
 
-const RECURSIVE_SKIP_DIRS = new Set(["node_modules", ".next", "target"]);
+// `dist` anywhere: generated bundles (e.g. committed MCP App HTML) carry vendored text.
+const RECURSIVE_SKIP_DIRS = new Set([
+	"node_modules",
+	".next",
+	"target",
+	"dist",
+]);
 
 const SKIP_PATH_PREFIXES = [
 	["docs", ".next"],

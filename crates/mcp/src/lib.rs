@@ -10,9 +10,11 @@
 //! that mounts it. An auth middleware passes the caller through by inserting
 //! an [`engine::Identity`] into the request extensions.
 
+pub mod enhancers;
 mod server;
 mod tools;
 
+pub use enhancers::{Elicited, EnhancedTool, Enhancer};
 pub use server::{McpOptions, McpServer};
 
 use engine::{AppContext, CommandRegistry};
