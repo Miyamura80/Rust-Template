@@ -15,6 +15,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
+/// Env var that points [`Db::in_memory`] at a real Postgres server.
+pub const TEST_DATABASE_URL_ENV: &str = "TEST_DATABASE_URL";
+
+fn is_postgres(url: &str) -> bool {
+    url.starts_with("postgres://") || url.starts_with("postgresql://")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
     #[error("unsupported database URL scheme (use sqlite:// or postgres://)")]
@@ -45,10 +52,7 @@ impl Db {
                     std::fs::create_dir_all(dir).map_err(DbError::CreateDir)?;
                 }
             }
-        } else if !url.starts_with("sqlite:")
-            && !url.starts_with("postgres://")
-            && !url.starts_with("postgresql://")
-        {
+        } else if !url.starts_with("sqlite:") && !is_postgres(url) {
             return Err(DbError::UnsupportedScheme);
         }
         // Fail fast at startup on a wrong URL instead of sqlx's 30s default.
@@ -69,9 +73,35 @@ impl Db {
         Ok(Self { pool })
     }
 
-    /// An in-memory SQLite database, migrated. For tests.
+    /// An isolated, migrated database for tests.
+    ///
+    /// In-memory SQLite by default. When [`TEST_DATABASE_URL_ENV`] holds a
+    /// `postgres://` URL, each call instead creates a fresh schema on that
+    /// server and pins the pool's `search_path` to it, so the same tests run
+    /// against Postgres in parallel without seeing each other's rows (CI's
+    /// `postgres` job; `make test_postgres` locally).
     pub async fn in_memory() -> Result<Self, DbError> {
-        Self::connect("sqlite::memory:", 1).await
+        match std::env::var(TEST_DATABASE_URL_ENV) {
+            Ok(url) if is_postgres(url.trim()) => Self::fresh_postgres_schema(url.trim()).await,
+            _ => Self::connect("sqlite::memory:", 1).await,
+        }
+    }
+
+    async fn fresh_postgres_schema(url: &str) -> Result<Self, DbError> {
+        use sqlx::Connection;
+        sqlx::any::install_default_drivers();
+        let schema = format!("test_{}", uuid::Uuid::new_v4().simple());
+        let mut conn = sqlx::AnyConnection::connect(url)
+            .await
+            .map_err(DbError::Connect)?;
+        // Audited: `schema` is "test_" plus a UUID's hex digits, never input.
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&mut conn)
+            .await
+            .map_err(DbError::Connect)?;
+        let _ = conn.close().await;
+        let sep = if url.contains('?') { '&' } else { '?' };
+        Self::connect(&format!("{url}{sep}options[search_path]={schema}"), 2).await
     }
 
     pub fn pool(&self) -> &AnyPool {
