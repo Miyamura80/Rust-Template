@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::RwLock;
 
+mod security;
+pub use security::RateLimitConfig;
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct AppConfig {
     pub model_name: String,
@@ -33,6 +36,8 @@ pub struct AppConfig {
     pub database: DatabaseConfig,
     #[serde(default)]
     pub auth: AuthConfig,
+    #[serde(default)]
+    pub rate_limit: RateLimitConfig,
     #[serde(default)]
     pub features: HashMap<String, bool>,
 
@@ -157,6 +162,9 @@ impl AppConfig {
         let mut warnings = Vec::new();
         if !self.auth_enabled() {
             warnings.push("API-key auth is disabled outside dev, so anyone can call /api/v1 and /mcp; unset auth.enabled");
+        }
+        if !self.rate_limit.enabled {
+            warnings.push("rate limiting is disabled; unset rate_limit.enabled");
         }
         if self.server.cors_allow_origins.is_empty() {
             warnings.push("CORS is permissive (any origin); set server.cors_allow_origins");
