@@ -1,18 +1,19 @@
-//! `appctl` – the Rust server template's unified CLI + HTTP API binary.
+//! `appctl`: the Rust server template's unified CLI, HTTP API and MCP binary.
 //!
 //! Runs the shared `engine` command registry over multiple transports:
 //! `serve` (axum HTTP API, with MCP mounted at `/mcp`), `mcp` (MCP over
 //! stdio) and the CLI itself (`list`, `call`). `init` onboards the template
-//! into a real project and `new` scaffolds a fresh engine command. Transports are cargo features (`cli`, `http-api`) so `appctl
-//! init` can prune a surface and still leave a compiling project.
+//! into a real project and `new` scaffolds a fresh engine command. Transports
+//! are cargo features (`cli`, `http-api`, `mcp`) so `appctl init` can prune a
+//! surface and still leave a compiling project.
 
 #[cfg(feature = "cli")]
 mod call;
+#[cfg(feature = "http-api")]
+mod http;
 mod init;
 mod mcp;
 mod scaffold;
-#[cfg(feature = "http-api")]
-mod serve_http;
 
 use clap::{Parser, Subcommand};
 
@@ -25,7 +26,7 @@ use engine::{AppContext, CommandRegistry};
 #[command(
     name = "appctl",
     version,
-    about = "CLI + HTTP API harness for the Rust server template"
+    about = "CLI, HTTP API and MCP server for the Rust server template"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -40,7 +41,7 @@ enum Commands {
     /// Scaffold a new engine command from the template.
     New(scaffold::NewArgs),
 
-    /// (stub) Serve the registry over MCP - designed-for, not yet implemented.
+    /// Serve the command registry over MCP stdio (for hosts that spawn a child process).
     Mcp,
 
     /// List the commands available on the CLI.
@@ -64,7 +65,7 @@ enum Commands {
         timeout: Option<String>,
     },
 
-    /// Start the HTTP API server (axum). Host/port default from config.
+    /// Start the HTTP API server (axum), with MCP at /mcp. Host/port default from config.
     #[cfg(feature = "http-api")]
     Serve {
         /// Bind host (overrides config `server.host`).
@@ -104,7 +105,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        Commands::Mcp => mcp::run(),
+        Commands::Mcp => mcp::run().await,
         #[cfg(feature = "cli")]
         Commands::List { json } => call::cmd_list(&CommandRegistry::new(), json),
         #[cfg(feature = "cli")]
@@ -130,8 +131,8 @@ async fn main() {
             let cfg = &config.server;
             let host = host.unwrap_or_else(|| cfg.host.clone());
             let port = port.unwrap_or(cfg.port);
-            let settings = serve_http::ServeSettings::from_config(cfg);
-            serve_http::run_server(host, port, ctx, registry, settings).await
+            let settings = http::ServeSettings::from_config(cfg);
+            http::run_server(host, port, ctx, registry, settings).await
         }
     }
 }

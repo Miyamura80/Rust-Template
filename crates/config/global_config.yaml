@@ -18,6 +18,16 @@ server:
   cors_allow_origins: []
 
 ########################################################
+# MCP (/mcp on appctl serve, and appctl mcp over stdio)
+########################################################
+mcp:
+  # Host headers accepted on /mcp besides localhost/127.0.0.1/::1 (DNS-rebinding
+  # guard). Add your public hostname when deploying, e.g. ["api.example.com"].
+  allowed_hosts: []
+  # Browser origins accepted on /mcp. Empty = no Origin validation.
+  allowed_origins: []
+
+########################################################
 # LLMs
 ########################################################
 default_llm:

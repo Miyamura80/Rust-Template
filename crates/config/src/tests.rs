@@ -164,6 +164,7 @@ fn test_frontend_config_sanitization() {
             redaction: RedactionConfig::default(),
         },
         server: ServerConfig::default(),
+        mcp: McpConfig::default(),
         features: HashMap::new(),
         openai_api_key: Some("secret-key".to_string()),
         anthropic_api_key: None,

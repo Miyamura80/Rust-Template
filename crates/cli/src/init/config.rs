@@ -224,9 +224,7 @@ impl Config {
                     feature: surface.cargo_feature().to_string(),
                 });
                 if surface == Surface::HttpApi {
-                    ops.push(PruneOp::DeletePath(
-                        root.join("crates/cli/src/serve_http.rs"),
-                    ));
+                    ops.push(PruneOp::DeletePath(root.join("crates/cli/src/http")));
                 }
             }
         }
@@ -376,7 +374,7 @@ mod tests {
         )));
         assert!(ops
             .iter()
-            .any(|o| matches!(o, PruneOp::DeletePath(p) if p.ends_with("serve_http.rs"))));
+            .any(|o| matches!(o, PruneOp::DeletePath(p) if p.ends_with("http"))));
     }
 
     #[test]

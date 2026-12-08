@@ -3,8 +3,8 @@
  * Crate-boundary import lint.
  *
  * The platform-agnostic core crate `crates/engine` must have NO dependency on
- * any transport crate. Transports (CLI + HTTP API) live in `crates/cli`
- * (package `appctl`); the engine is meant to be reusable by every transport, so
+ * any transport crate. Transports live in `crates/cli` (package `appctl`: CLI +
+ * HTTP API) and `crates/mcp` (package `app-mcp`: MCP); the engine is meant to be reusable by every transport, so
  * a dependency edge from engine -> a transport crate would invert the layering
  * described in CLAUDE.md ("The `engine` core has no transport dependency").
  *
@@ -34,11 +34,11 @@ const CORE_CRATE = "crates/engine";
 // Forbidden transport PACKAGE names. Matched against real package names only
 // (dependency key, `package = "X"` rename, or subtable key). Do NOT list bare
 // directory names here -- an unrelated crate named `cli` must not trip the gate.
-const FORBIDDEN_PACKAGES: string[] = ["appctl"];
+const FORBIDDEN_PACKAGES: string[] = ["appctl", "app-mcp"];
 
 // Final path segments that identify a transport crate directory. Any
 // `path = "..."` whose last segment matches is a violation regardless of key.
-const FORBIDDEN_PATH_SEGMENTS: string[] = ["cli"];
+const FORBIDDEN_PATH_SEGMENTS: string[] = ["cli", "mcp"];
 
 // A plain dependency table: `[dependencies]`, `[dev-dependencies]`,
 // `[build-dependencies]`, and their `[target.'cfg(...)'.<table>]` variants.

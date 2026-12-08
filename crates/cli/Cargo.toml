@@ -2,7 +2,7 @@
 name = "appctl"
 version = "0.1.0"
 edition = "2021"
-description = "CLI + HTTP API harness for the Rust server template"
+description = "CLI, HTTP API and MCP server for the Rust server template"
 license = "MIT"
 
 [[bin]]
@@ -13,15 +13,19 @@ path = "src/main.rs"
 # The template ships with every surface enabled. `appctl init` prunes a surface
 # by dropping its feature from this `default` list (via toml_edit), so a
 # `cli-only` or `server-only` project compiles without the code it doesn't use.
-default = ["cli", "http-api"]
+default = ["cli", "http-api", "mcp"]
 # CLI subcommands (list / call).
 cli = []
 # The axum HTTP API (`appctl serve`) and its tower middleware stack. `app-config`
 # is only read by the HTTP server, so a `cli-only` prune drops it too.
 http-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:app-config"]
+# The MCP transport: `appctl mcp` (stdio), plus `/mcp` on `appctl serve` when
+# `http-api` is also on.
+mcp = ["dep:app-mcp", "dep:app-config"]
 
 [dependencies]
 engine = { path = "../engine" }
+app-mcp = { path = "../mcp", optional = true }
 app-config = { path = "../config", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
 clap = { version = "4", features = ["derive"] }

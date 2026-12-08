@@ -28,6 +28,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub server: ServerConfig,
     #[serde(default)]
+    pub mcp: McpConfig,
+    #[serde(default)]
     pub features: HashMap<String, bool>,
 
     // Secret credentials - never serialized (`skip_serializing` = the security
@@ -120,6 +122,21 @@ impl Default for ServerConfig {
             cors_allow_origins: Vec::new(),
         }
     }
+}
+
+/// MCP transport settings (`/mcp` on `appctl serve`, and `appctl mcp`).
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct McpConfig {
+    /// `Host` header values accepted on `/mcp` besides loopback (the
+    /// DNS-rebinding guard). Add the public hostname when deploying.
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+    /// Browser `Origin`s accepted on `/mcp`; empty disables Origin checks.
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
+    /// `instructions` sent to MCP clients at initialization.
+    #[serde(default)]
+    pub instructions: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
