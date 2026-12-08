@@ -128,9 +128,19 @@ test_postgres: ## Run the Rust tests on Postgres (each Db::in_memory() gets a fr
 	TEST_DATABASE_URL=$(TEST_DATABASE_URL) cargo test --workspace
 	@echo "$(GREEN)✅Postgres Rust Tests Passed.$(RESET)"
 
-test_fast: ## Run fast tests (Rust)
+# Tiers are cargo-nextest profiles; see .config/nextest.toml for how a test is
+# classified (a `slow_` / `nondeterministic_` name prefix, or a listed filter).
+NEXTEST := cargo nextest run --workspace --no-tests=warn
+
+.PHONY: check_nextest test_fast test_slow test_nondeterministic test_flaky
+check_nextest:
+	@command -v cargo-nextest > /dev/null 2>&1 || { \
+		echo "$(RED)Error: cargo-nextest not found. Install: cargo install cargo-nextest --locked$(RESET)"; \
+		exit 1; }
+
+test_fast: check_nextest ## Run fast tests (exclude slow/nondeterministic; nextest)
 	@echo "$(GREEN)🧪Running Fast Rust Tests...$(RESET)"
-	cargo test --workspace
+	$(NEXTEST) --profile fast
 	@echo "$(GREEN)✅Fast Rust Tests Passed.$(RESET)"
 
 APPS := $(patsubst %/package.json,%,$(wildcard crates/mcp/apps/*/package.json))
@@ -147,17 +157,23 @@ gen_tool_docs: ## Regenerate the MCP tool reference (docs/content/docs/tools.mdx
 tool_surface_docs_check: ## Fail if the MCP tool reference has drifted from the registry
 	cargo test -q -p app-mcp --test tool_docs
 
-test_slow: ## Run slow tests (Rust placeholder)
-	@echo "$(YELLOW)⚠️ No slow Rust tests defined yet.$(RESET)"
+test_slow: check_nextest ## Run slow tests only (nextest)
+	@echo "$(GREEN)🧪Running Slow Rust Tests...$(RESET)"
+	$(NEXTEST) --profile slow
+	@echo "$(GREEN)✅Slow Rust Tests Passed.$(RESET)"
 
-test_nondeterministic: ## Run nondeterministic tests (Rust placeholder)
-	@echo "$(YELLOW)⚠️ No nondeterministic Rust tests defined yet.$(RESET)"
+test_nondeterministic: check_nextest ## Run nondeterministic tests only (nextest)
+	@echo "$(GREEN)🧪Running Nondeterministic Rust Tests...$(RESET)"
+	$(NEXTEST) --profile nondeterministic
+	@echo "$(GREEN)✅Nondeterministic Rust Tests Passed.$(RESET)"
 
-test_flaky: ## Repeat fast tests to detect flaky tests
-	@echo "$(GREEN)🧪Running Flaky Test Detection (3 runs)...$(RESET)"
-	@for i in 1 2 3; do \
+FLAKY_RUNS ?= 3
+
+test_flaky: check_nextest ## Repeat fast tests to detect flaky tests (FLAKY_RUNS=3; nextest)
+	@echo "$(GREEN)🧪Running Flaky Test Detection ($(FLAKY_RUNS) runs)...$(RESET)"
+	@for i in $$(seq $(FLAKY_RUNS)); do \
 		echo "Run $$i..."; \
-		cargo test --workspace || exit 1; \
+		$(NEXTEST) --profile fast --retries 0 || exit 1; \
 	done
 	@echo "$(GREEN)✅Flaky Test Detection Passed.$(RESET)"
 
