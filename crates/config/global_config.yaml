@@ -86,6 +86,12 @@ mcp:
   # enhancers but attach no ui:// apps.
   disable_enhancers: false
   disable_apps: false
+  # HMAC key (32+ bytes) for the requestState of 2026-07-28 elicitation
+  # rounds. Secret: set it via APP__MCP__REQUEST_STATE_KEY, identically on every
+  # replica. Unset = random per process (pending questions die on restart).
+  request_state_key: null
+  # Seconds the user has to answer such a question (null = 600).
+  request_state_ttl_secs: null
 
 ########################################################
 # LLMs
