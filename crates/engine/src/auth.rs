@@ -89,10 +89,7 @@ pub fn authorize(identity: Option<&Identity>, schema: &CommandSchema) -> Result<
 }
 
 fn hash_key(raw: &str) -> String {
-    Sha256::digest(raw.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::hex(&Sha256::digest(raw.as_bytes()))
 }
 
 /// An API key as listed (never includes the raw key or its hash).
@@ -157,10 +154,7 @@ impl<'a> ApiKeyStore<'a> {
     pub async fn create(&self, new: NewKey<'_>) -> Result<(String, ApiKeyInfo), sqlx::Error> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
-        let raw = format!(
-            "{KEY_PREFIX}{}",
-            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        );
+        let raw = format!("{KEY_PREFIX}{}", crate::hex(&bytes));
         let info = ApiKeyInfo {
             id: uuid::Uuid::new_v4().to_string(),
             user_id: new.user_id.to_string(),

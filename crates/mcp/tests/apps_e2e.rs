@@ -15,14 +15,45 @@ use tower::ServiceExt;
 const NOTES_APP: &str = "ui://appctl/notes";
 
 async fn app() -> Router {
+    app_with(McpOptions::default()).await
+}
+
+async fn app_with(options: McpOptions) -> Router {
     let caps = AppContext::default().with_db(Db::in_memory().await.unwrap());
     let svc = streamable_http(
         Arc::new(caps),
         Arc::new(CommandRegistry::new()),
-        McpOptions::default(),
+        options,
         HttpOptions::default(),
     );
     Router::new().nest_service("/mcp", svc)
+}
+
+/// `note_list` as listed and as called, after creating one note.
+async fn note_list_views(app: &Router) -> (Value, Value) {
+    let list = rpc(app, "tools/list", json!({}), None).await;
+    let declared = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "note_list")
+        .unwrap()
+        .clone();
+    rpc(
+        app,
+        "tools/call",
+        json!({ "name": "note_create", "arguments": { "body": "hi" } }),
+        Some("note_create"),
+    )
+    .await;
+    let called = rpc(
+        app,
+        "tools/call",
+        json!({ "name": "note_list", "arguments": {} }),
+        Some("note_list"),
+    )
+    .await;
+    (declared, called["result"].clone())
 }
 
 /// One stateless 2026-07-28 request; returns the JSON-RPC response.
@@ -163,4 +194,30 @@ async fn apps_extension_is_advertised() {
     let ext = &d["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/ui"];
     assert_eq!(ext["mimeTypes"][0], APP_MIME_TYPE, "{d}");
     assert!(d["result"]["capabilities"]["resources"].is_object());
+}
+
+#[tokio::test]
+async fn disable_apps_drops_the_app_but_keeps_the_output() {
+    let app = app_with(McpOptions {
+        apps: false,
+        ..McpOptions::default()
+    })
+    .await;
+    let (declared, called) = note_list_views(&app).await;
+    assert!(declared.get("_meta").is_none(), "{declared}");
+    assert!(called.get("_meta").is_none(), "{called}");
+    assert_eq!(called["structuredContent"]["notes"][0]["body"], "hi");
+}
+
+#[tokio::test]
+async fn disable_enhancers_serves_every_tool_headless() {
+    let app = app_with(McpOptions {
+        enhancers: false,
+        ..McpOptions::default()
+    })
+    .await;
+    let (declared, called) = note_list_views(&app).await;
+    assert!(declared.get("_meta").is_none(), "{declared}");
+    assert!(called.get("_meta").is_none(), "{called}");
+    assert_eq!(called["isError"], false, "{called}");
 }

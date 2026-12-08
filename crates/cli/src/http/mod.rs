@@ -11,6 +11,7 @@
 mod auth;
 mod handlers;
 mod idempotency;
+pub(crate) use idempotency::spawn_sweeper;
 mod problem;
 
 use handlers::{get_config, healthz, list_commands, run_command};
@@ -38,13 +39,11 @@ pub struct AppState {
     pub auth_required: bool,
 }
 
-/// Operational tunables for the HTTP server, sourced from `global_config.yaml`
-/// (`server.*`). Kept out of [`AppState`] since middleware - not handlers -
-/// consumes them.
+/// Router-level tunables (`server.*`): the tower layers consume them, so they
+/// stay out of [`AppState`], which handlers and middleware read per request.
 pub struct ServeSettings {
     pub request_timeout: Duration,
     pub cors_allow_origins: Vec<String>,
-    pub auth_required: bool,
 }
 
 impl Default for ServeSettings {
@@ -52,7 +51,6 @@ impl Default for ServeSettings {
         Self {
             request_timeout: Duration::from_secs(30),
             cors_allow_origins: Vec::new(),
-            auth_required: false,
         }
     }
 }
@@ -66,7 +64,6 @@ impl ServeSettings {
         Self {
             request_timeout: Duration::from_secs(secs),
             cors_allow_origins: server.cors_allow_origins.clone(),
-            auth_required: cfg.auth_enabled(),
         }
     }
 }
@@ -133,61 +130,32 @@ fn mount_mcp(router: Router<AppState>, _state: &AppState) -> Router<AppState> {
     router
 }
 
-/// Bind and serve until SIGTERM/SIGINT, then shut down gracefully.
+/// Bind and serve until SIGTERM/SIGINT, then shut down gracefully. Startup
+/// policy (preflight checks, warnings, exit codes) belongs to the caller.
 pub async fn run_server(
-    host: String,
+    host: &str,
     port: u16,
-    caps: AppContext,
-    registry: CommandRegistry,
-    settings: ServeSettings,
-) {
-    if settings.auth_required && caps.db().is_none() {
-        eprintln!("error: auth is enabled but no database is configured (API keys live there).");
-        eprintln!("hint: set database.url, or auth.enabled: false for local development.");
-        std::process::exit(1);
-    }
-    if !settings.auth_required && app_config::get_config().dev_env != "dev" {
-        eprintln!("warning: auth is disabled outside dev; anyone can call /api/v1 and /mcp");
-    }
-    let state = AppState {
-        caps: Arc::new(caps),
-        registry: Arc::new(registry),
-        auth_required: settings.auth_required,
-    };
-    // Permissive CORS is fine for local dev, but warn if it's left open outside
-    // a dev environment so a production deploy doesn't silently accept any origin.
-    if settings.cors_allow_origins.is_empty() && app_config::get_config().dev_env != "dev" {
-        eprintln!(
-            "warning: CORS is permissive (any origin); set server.cors_allow_origins for production"
-        );
-    }
-
-    let app = build_app(state, &settings);
-
+    state: AppState,
+    settings: &ServeSettings,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let app = build_app(state, settings);
     // Bind with a (host, port) tuple rather than a formatted string so a bare
     // IPv6 host (e.g. `::1`) resolves correctly instead of being mis-parsed.
-    let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("error: cannot bind {host}:{port}: {e}");
-            std::process::exit(2);
-        }
-    };
+    let listener = tokio::net::TcpListener::bind((host, port))
+        .await
+        .with_context(|| format!("cannot bind {host}:{port}"))?;
     // Bracket a bare IPv6 host so the logged URL is valid (`http://[::1]:8080`).
     let display_host = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]")
     } else {
-        host.clone()
+        host.to_string()
     };
     eprintln!("appctl serve listening on http://{display_host}:{port}");
-
-    if let Err(e) = axum::serve(listener, app)
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
-    {
-        eprintln!("server error: {e}");
-        std::process::exit(1);
-    }
+        .context("server error")
 }
 
 async fn shutdown_signal() {

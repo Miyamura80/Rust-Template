@@ -12,11 +12,21 @@ pub mod db;
 pub mod error;
 pub mod idempotency;
 pub mod llm;
-pub mod types;
 
 pub use commands::{
-    Command, CommandError, CommandRegistry, CommandSchema, ErasedCommand, Expose, Risk,
+    Command, CommandError, CommandRegistry, CommandSchema, ErasedCommand, Expose, Risk, Surface,
 };
-pub use context::{AppContext, Ctx, Identity};
+pub use context::{new_run_id, AppContext, Ctx, Identity};
 pub use db::Db;
-pub use types::ErrorCode;
+pub use error::ErrorCode;
+
+/// Lowercase hex of `bytes` (key material, digests).
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}

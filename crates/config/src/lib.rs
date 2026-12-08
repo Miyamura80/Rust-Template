@@ -138,9 +138,30 @@ pub struct AuthConfig {
 }
 
 impl AppConfig {
+    /// `dev_env: dev`: local development, where open defaults are fine.
+    pub fn is_dev(&self) -> bool {
+        self.dev_env == "dev"
+    }
+
     /// Whether callers must present an API key.
     pub fn auth_enabled(&self) -> bool {
-        self.auth.enabled.unwrap_or(self.dev_env != "dev")
+        self.auth.enabled.unwrap_or(!self.is_dev())
+    }
+
+    /// Settings that are fine in dev but unsafe in a deploy. `appctl serve`
+    /// prints them at startup and `doctor` reports them; empty in dev.
+    pub fn production_warnings(&self) -> Vec<&'static str> {
+        if self.is_dev() {
+            return Vec::new();
+        }
+        let mut warnings = Vec::new();
+        if !self.auth_enabled() {
+            warnings.push("API-key auth is disabled outside dev, so anyone can call /api/v1 and /mcp; unset auth.enabled");
+        }
+        if self.server.cors_allow_origins.is_empty() {
+            warnings.push("CORS is permissive (any origin); set server.cors_allow_origins");
+        }
+        warnings
     }
 }
 
@@ -190,6 +211,13 @@ pub struct McpConfig {
     /// `instructions` sent to MCP clients at initialization.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// Serve every tool headless (no elicitation, apps or extra content).
+    #[serde(default)]
+    pub disable_enhancers: bool,
+    /// Keep enhancers but attach no `ui://` apps (for a host that renders
+    /// them badly).
+    #[serde(default)]
+    pub disable_apps: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]

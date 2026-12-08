@@ -89,7 +89,7 @@ register_command!(Ask);
 mod tests {
     use super::*;
     use crate::llm::{FakeLlm, LlmError};
-    use crate::{AppContext, CommandRegistry};
+    use crate::{AppContext, CommandRegistry, Surface};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -104,6 +104,7 @@ mod tests {
         let cx = Ctx::new(&caps);
         let out = CommandRegistry::new()
             .call(
+                Surface::Cli,
                 "ask",
                 json!({"prompt": " meaning? ", "system": "terse"}),
                 &cx,
@@ -125,7 +126,7 @@ mod tests {
             json!({"prompt": "  "}),
             json!({"prompt": "x", "max_tokens": 0}),
         ] {
-            let e = reg.call("ask", bad, &cx).await.unwrap_err();
+            let e = reg.call(Surface::Cli, "ask", bad, &cx).await.unwrap_err();
             assert!(matches!(e, CommandError::InvalidInput(_)), "{e}");
         }
         assert!(fake.requests().is_empty());
@@ -135,7 +136,12 @@ mod tests {
     async fn provider_errors_become_command_errors() {
         let (caps, _) = caps(FakeLlm::new().answer(Err(LlmError::Timeout)));
         let e = CommandRegistry::new()
-            .call("ask", json!({"prompt": "x"}), &Ctx::new(&caps))
+            .call(
+                Surface::Cli,
+                "ask",
+                json!({"prompt": "x"}),
+                &Ctx::new(&caps),
+            )
             .await
             .unwrap_err();
         assert!(matches!(e, CommandError::Timeout));
@@ -145,7 +151,12 @@ mod tests {
     async fn no_llm_configured_is_dependency_missing() {
         let caps = AppContext::default();
         let e = CommandRegistry::new()
-            .call("ask", json!({"prompt": "x"}), &Ctx::new(&caps))
+            .call(
+                Surface::Cli,
+                "ask",
+                json!({"prompt": "x"}),
+                &Ctx::new(&caps),
+            )
             .await
             .unwrap_err();
         assert!(matches!(e, CommandError::DependencyMissing(_)));

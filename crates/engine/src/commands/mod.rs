@@ -51,6 +51,15 @@ mod registry;
 
 pub use registry::{CommandRegistry, CommandSchema};
 
+/// The transport asking. The registry hides a command from a surface its
+/// [`Expose`] excludes (it reads as not found).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    Cli,
+    Api,
+    Mcp,
+}
+
 // ---------------------------------------------------------------------------
 // Per-transport visibility
 // ---------------------------------------------------------------------------
@@ -79,12 +88,11 @@ impl Expose {
             mcp: false,
         }
     }
-    /// Everywhere except MCP (utility commands an LLM should not call).
-    pub const fn no_mcp() -> Self {
-        Self {
-            cli: true,
-            api: true,
-            mcp: false,
+    pub const fn allows(self, surface: Surface) -> bool {
+        match surface {
+            Surface::Cli => self.cli,
+            Surface::Api => self.api,
+            Surface::Mcp => self.mcp,
         }
     }
 }
@@ -106,14 +114,24 @@ impl Default for Expose {
 /// - `dangerous`: hard or impossible to undo, or reaches other people
 ///   (sending mail, deleting, revoking).
 ///
-/// Transports use it for MCP tool annotations (`readOnlyHint`,
-/// `destructiveHint`) and the `?dangerous_tools=false` filter on `/mcp`.
+/// It is the one place a command declares side effects: anything above `read`
+/// is mutating, which means the `services:execute` scope, a required REST
+/// `Idempotency-Key`, and no silent re-execution by the MCP crash fallback.
+/// MCP also maps it to `readOnlyHint` / `destructiveHint` and the
+/// `?dangerous_tools=false` filter on `/mcp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Risk {
     Read,
     Write,
     Dangerous,
+}
+
+impl Risk {
+    /// True for anything with side effects (`write` and `dangerous`).
+    pub const fn is_mutating(self) -> bool {
+        !matches!(self, Risk::Read)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -139,22 +157,10 @@ pub trait Command: Send + Sync + 'static {
         Expose::all()
     }
 
-    /// Whether the command has side effects (create, charge, send). Mutating
-    /// commands require an `Idempotency-Key` on the HTTP API, and the response
-    /// is replayed on retries.
-    fn mutating(&self) -> bool {
-        false
-    }
-
-    /// Defaults to `write` for mutating commands and `read` otherwise.
-    /// `dangerous` implies mutating; `read` with `mutating() == true` is a
-    /// contradiction the registry refuses at startup.
+    /// Side effects, see [`Risk`]. Defaults to `read`; a command that creates,
+    /// changes or sends anything must return `write` or `dangerous`.
     fn risk(&self) -> Risk {
-        if self.mutating() {
-            Risk::Write
-        } else {
-            Risk::Read
-        }
+        Risk::Read
     }
 
     async fn run(&self, input: Self::Input, cx: &Ctx<'_>) -> Result<Self::Output, CommandError>;
@@ -171,7 +177,6 @@ pub trait ErasedCommand: Send + Sync {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn expose(&self) -> Expose;
-    fn mutating(&self) -> bool;
     fn risk(&self) -> Risk;
     fn input_schema(&self) -> Value;
     fn output_schema(&self) -> Value;
@@ -188,9 +193,6 @@ impl<C: Command> ErasedCommand for C {
     }
     fn expose(&self) -> Expose {
         Command::expose(self)
-    }
-    fn mutating(&self) -> bool {
-        Command::mutating(self)
     }
     fn risk(&self) -> Risk {
         Command::risk(self)

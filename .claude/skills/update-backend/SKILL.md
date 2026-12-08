@@ -32,21 +32,20 @@ impl Command for NoteCreate {
 
     fn name(&self) -> &'static str { "note_create" }      // [a-z0-9_]+
     fn description(&self) -> &'static str { "Save a note for the current user" }
-    fn mutating(&self) -> bool { true }   // REST requires Idempotency-Key; needs services:execute
-    // fn risk(&self) -> Risk { Risk::Dangerous }   // irreversible: MCP destructiveHint
+    fn risk(&self) -> Risk { Risk::Write }   // side effects: Idempotency-Key, services:execute
+    // Risk::Dangerous for irreversible (MCP destructiveHint); default is Risk::Read
     // fn expose(&self) -> Expose { Expose::cli_only() }   // admin/local-only
 
     async fn run(&self, input: NoteCreateInput, cx: &Ctx<'_>) -> Result<Note, CommandError> {
         let db = cx.db()?;                       // DependencyMissing when unconfigured
-        let owner = cx.identity.as_ref().map_or("anonymous", |i| &i.subject);
+        let owner = cx.subject();                // identity's subject, or "anonymous"
         // ...
     }
 }
 register_command!(NoteCreate);
 ```
 
-The registry rejects at startup: bad names, empty descriptions, and a mutating
-command with `Risk::Read`. Then:
+The registry rejects bad names and empty descriptions at startup. Then:
 
 1. Add the tool to `GROUPS` in `crates/mcp/tests/tool_docs.rs`, run
    `make gen_tool_docs` (the drift test fails otherwise).
@@ -110,7 +109,7 @@ register_enhancer!(NotesApp);
 
 | What | How |
 |------|-----|
-| Command logic | `CommandRegistry::new().call(name, json!(..), &Ctx::new(&caps))` with `AppContext::default().with_db(Db::in_memory().await?)` |
+| Command logic | `CommandRegistry::new().call(Surface::Cli, name, json!(..), &Ctx::new(&caps))` with `AppContext::default().with_db(Db::in_memory().await?)` |
 | REST | `build_app(AppState{..}, &ServeSettings::default()).oneshot(req)` (`crates/cli/src/http/tests*.rs`) |
 | MCP over HTTP | `streamable_http(..)` nested in a `Router`, stateless 2026-07-28 requests (`crates/mcp/tests/apps_e2e.rs`) |
 | MCP sessions / elicitation | rmcp client over `tokio::io::duplex` (`crates/mcp/tests/elicit_stdio.rs`) |

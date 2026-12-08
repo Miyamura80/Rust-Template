@@ -43,7 +43,6 @@ fn mcp_tools() -> Vec<Tool> {
     );
     registry
         .schemas()
-        .iter()
         .filter_map(|s| server.get_tool(&s.name))
         .collect()
 }

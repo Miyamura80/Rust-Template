@@ -8,7 +8,46 @@
 //! underlying error with `tracing` and return a short message instead; the
 //! [`CommandError::internal`] helper does exactly that.
 
-use crate::types::ErrorCode;
+use serde::Serialize;
+
+/// Machine-readable error code carried in every error body, whatever the
+/// transport (HTTP status, MCP `isError` result, CLI exit code). Stable across
+/// releases: clients may branch on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    InvalidInput,
+    NotFound,
+    Unauthorized,
+    PermissionDenied,
+    Conflict,
+    DependencyMissing,
+    NetworkError,
+    Timeout,
+    InternalError,
+}
+
+impl ErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ErrorCode::InvalidInput => "INVALID_INPUT",
+            ErrorCode::NotFound => "NOT_FOUND",
+            ErrorCode::Unauthorized => "UNAUTHORIZED",
+            ErrorCode::PermissionDenied => "PERMISSION_DENIED",
+            ErrorCode::Conflict => "CONFLICT",
+            ErrorCode::DependencyMissing => "DEPENDENCY_MISSING",
+            ErrorCode::NetworkError => "NETWORK_ERROR",
+            ErrorCode::Timeout => "TIMEOUT",
+            ErrorCode::InternalError => "INTERNAL_ERROR",
+        }
+    }
+}
+
+impl std::fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
@@ -24,10 +63,6 @@ pub enum CommandError {
     PermissionDenied(String),
     #[error("conflict: {0}")]
     Conflict(String),
-    #[error("unsupported: {0}")]
-    Unsupported(String),
-    #[error("unimplemented: {0}")]
-    Unimplemented(String),
     /// A required dependency (API key, database, external service) is not
     /// configured. The message should name the config key to set.
     #[error("dependency missing: {0}")]
@@ -48,8 +83,6 @@ impl CommandError {
             CommandError::Unauthorized(_) => ErrorCode::Unauthorized,
             CommandError::PermissionDenied(_) => ErrorCode::PermissionDenied,
             CommandError::Conflict(_) => ErrorCode::Conflict,
-            CommandError::Unsupported(_) => ErrorCode::Unsupported,
-            CommandError::Unimplemented(_) => ErrorCode::Unimplemented,
             CommandError::DependencyMissing(_) => ErrorCode::DependencyMissing,
             CommandError::NetworkError(_) => ErrorCode::NetworkError,
             CommandError::Timeout => ErrorCode::Timeout,
@@ -66,7 +99,6 @@ impl CommandError {
                 | CommandError::NotFound(_)
                 | CommandError::Unauthorized(_)
                 | CommandError::PermissionDenied(_)
-                | CommandError::Unsupported(_)
                 | CommandError::DependencyMissing(_)
         )
     }
@@ -88,6 +120,16 @@ mod tests {
         let e = CommandError::internal("saving the record failed", "postgres://user:pw@db");
         assert_eq!(e.to_string(), "internal error: saving the record failed");
         assert_eq!(e.error_code(), ErrorCode::InternalError);
+    }
+
+    #[test]
+    fn error_code_displays_as_wire_name() {
+        assert_eq!(ErrorCode::InvalidInput.to_string(), "INVALID_INPUT");
+        // `as_str` and serde must agree: both reach clients.
+        assert_eq!(
+            serde_json::to_value(ErrorCode::DependencyMissing).unwrap(),
+            "DEPENDENCY_MISSING"
+        );
     }
 
     #[test]

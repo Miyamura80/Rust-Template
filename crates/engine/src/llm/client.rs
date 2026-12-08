@@ -1,6 +1,6 @@
 //! [`LlmClient`]: the real [`LlmOps`] over HTTP, with retries and fallback.
 
-use super::providers::{send, Provider};
+use super::providers::{send, Provider, Target};
 use super::{LlmError, LlmOps, LlmRequest, LlmResponse};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -61,10 +61,7 @@ impl LlmClient {
         let r = &cfg.llm_config.retry;
         let secs = |s: i32| Duration::from_secs(s.max(0) as u64);
         Self {
-            http: http_client(Duration::from_secs(120)),
             keys,
-            base_urls: HashMap::new(),
-            default_model: cfg.default_llm.default_model.clone(),
             fallback_model: cfg
                 .default_llm
                 .fallback_model
@@ -78,16 +75,22 @@ impl LlmClient {
                 min_wait: secs(r.min_wait_seconds),
                 max_wait: secs(r.max_wait_seconds),
             },
+            ..Self::bare(&cfg.default_llm.default_model, Duration::from_secs(120))
         }
     }
 
     /// A client with no keys, for tests: add them with [`with_key`](Self::with_key).
     pub fn new(default_model: impl Into<String>) -> Self {
+        Self::bare(&default_model.into(), Duration::from_secs(30))
+    }
+
+    /// No keys, no fallback, one attempt: the base both constructors extend.
+    fn bare(default_model: &str, timeout: Duration) -> Self {
         Self {
-            http: http_client(Duration::from_secs(30)),
+            http: http_client(timeout),
             keys: HashMap::new(),
             base_urls: HashMap::new(),
-            default_model: default_model.into(),
+            default_model: default_model.to_string(),
             fallback_model: None,
             default_max_tokens: 1024,
             retry: RetryPolicy {
@@ -125,14 +128,19 @@ impl LlmClient {
             provider: provider.name(),
             env: provider.key_env(),
         })?;
-        let base = self
-            .base_urls
-            .get(&provider)
-            .map_or(provider.default_base_url(), String::as_str);
+        let target = Target {
+            provider,
+            base_url: self
+                .base_urls
+                .get(&provider)
+                .map_or(provider.default_base_url(), String::as_str),
+            key,
+            model_id: id,
+        };
         let max_tokens = req.max_tokens.unwrap_or(self.default_max_tokens);
         let mut attempt = 1;
         loop {
-            match send(&self.http, provider, base, key, id, req, max_tokens).await {
+            match send(&self.http, &target, req, max_tokens).await {
                 Err(e) if e.is_transient() && attempt < self.retry.max_attempts => {
                     let wait = self.retry.wait(attempt);
                     tracing::warn!(model, attempt, error = %e, ?wait, "llm call failed; retrying");

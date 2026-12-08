@@ -30,7 +30,9 @@ pub const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 pub enum Claim {
     /// The caller holds the key and must run the command.
     Acquired,
-    /// A completed earlier request with the same payload: replay it.
+    /// A completed earlier request with the same payload: replay it. The
+    /// status is stored rather than assumed, so a transport that answers a
+    /// command with something other than 200 (a 201, say) replays it as sent.
     Replay { status: u16, body: Value },
     /// The key was used with a different payload (422).
     PayloadMismatch,
@@ -88,8 +90,7 @@ fn write_canonical(v: &Value, out: &mut String) {
 pub fn request_hash(payload: &Value) -> String {
     let mut s = String::new();
     write_canonical(payload, &mut s);
-    let digest = Sha256::digest(s.as_bytes());
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    crate::hex(&Sha256::digest(s.as_bytes()))
 }
 
 /// `(request_hash, status_code, response_body, completed_at)`.

@@ -21,12 +21,6 @@ use serde::{Deserialize, Serialize};
 
 const MAX_BODY: usize = 10_000;
 
-fn owner(cx: &Ctx<'_>) -> String {
-    cx.identity
-        .as_ref()
-        .map_or_else(|| "anonymous".to_string(), |i| i.subject.clone())
-}
-
 fn db_err(e: sqlx::Error) -> CommandError {
     CommandError::internal("the notes table could not be accessed", e)
 }
@@ -60,8 +54,8 @@ impl Command for NoteCreate {
     fn description(&self) -> &'static str {
         "Save a note for the current user"
     }
-    fn mutating(&self) -> bool {
-        true
+    fn risk(&self) -> Risk {
+        Risk::Write
     }
     async fn run(&self, input: NoteCreateInput, cx: &Ctx<'_>) -> Result<Note, CommandError> {
         let body = input.body.trim().to_string();
@@ -78,7 +72,7 @@ impl Command for NoteCreate {
         };
         sqlx::query("INSERT INTO notes (id, owner, body, created_at) VALUES ($1, $2, $3, $4)")
             .bind(&note.id)
-            .bind(owner(cx))
+            .bind(cx.subject())
             .bind(&note.body)
             .bind(note.created_at)
             .execute(db.pool())
@@ -131,7 +125,7 @@ impl Command for NoteList {
             "SELECT id, body, created_at FROM notes WHERE owner = $1 \
              ORDER BY created_at DESC, id DESC LIMIT $2",
         )
-        .bind(owner(cx))
+        .bind(cx.subject())
         .bind(limit)
         .fetch_all(cx.db()?.pool())
         .await
@@ -187,7 +181,7 @@ impl Command for NoteDelete {
     ) -> Result<NoteDeleteOutput, CommandError> {
         let n = sqlx::query("DELETE FROM notes WHERE id = $1 AND owner = $2")
             .bind(&input.id)
-            .bind(owner(cx))
+            .bind(cx.subject())
             .execute(cx.db()?.pool())
             .await
             .map_err(db_err)?

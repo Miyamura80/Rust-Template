@@ -6,16 +6,16 @@
 //! service reads it from the forwarded `http::request::Parts`. Scope checks
 //! happen in `CommandRegistry::call`, the same for both transports.
 
-use super::problem::problem;
+use super::problem::ApiError;
 use super::AppState;
 use axum::{
     extract::{Request, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap},
     middleware::Next,
     response::Response,
 };
 use engine::auth::ApiKeyStore;
-use engine::types::ErrorCode;
+use engine::CommandError;
 
 fn presented_key(headers: &HeaderMap) -> Option<&str> {
     if let Some(k) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
@@ -28,59 +28,45 @@ fn presented_key(headers: &HeaderMap) -> Option<&str> {
         .map(str::trim)
 }
 
-fn unauthorized(message: &str) -> Response {
-    let mut resp = problem(
-        StatusCode::UNAUTHORIZED,
-        ErrorCode::Unauthorized,
-        message.into(),
-        None,
-    );
-    resp.headers_mut()
-        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-    resp
+fn unauthorized(message: &str) -> ApiError {
+    CommandError::Unauthorized(message.into()).into()
 }
 
 pub(super) async fn require_api_key(
     State(st): State<AppState>,
     mut req: Request,
     next: Next,
-) -> Response {
+) -> Result<Response, ApiError> {
     if !st.auth_required {
-        return next.run(req).await;
+        return Ok(next.run(req).await);
     }
     let Some(raw) = presented_key(req.headers()).filter(|k| !k.is_empty()) else {
-        return unauthorized("authentication required: send X-API-KEY or Authorization: Bearer");
+        return Err(unauthorized(
+            "authentication required: send X-API-KEY or Authorization: Bearer",
+        ));
     };
-    let Some(db) = st.caps.db() else {
-        return problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::DependencyMissing,
-            "auth is enabled but no database is configured".into(),
-            None,
-        );
-    };
-    match ApiKeyStore::new(db).validate(raw).await {
-        Ok(Some(identity)) => {
-            tracing::debug!(subject = %identity.subject, "authenticated");
-            req.extensions_mut().insert(identity);
-            next.run(req).await
-        }
-        Ok(None) => unauthorized("invalid, revoked or expired API key"),
-        Err(e) => {
+    let db = st.caps.db().ok_or_else(|| {
+        CommandError::DependencyMissing("auth is enabled but no database is configured".into())
+    })?;
+    let identity = ApiKeyStore::new(db)
+        .validate(raw)
+        .await
+        .map_err(|e| {
             tracing::error!(error = %e, "api key lookup failed");
-            problem(
-                StatusCode::SERVICE_UNAVAILABLE,
-                ErrorCode::DependencyMissing,
+            CommandError::DependencyMissing(
                 "the key store is unavailable; retry the request".into(),
-                None,
             )
-        }
-    }
+        })?
+        .ok_or_else(|| unauthorized("invalid, revoked or expired API key"))?;
+    tracing::debug!(subject = %identity.subject, "authenticated");
+    req.extensions_mut().insert(identity);
+    Ok(next.run(req).await)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
 
     #[test]
     fn reads_both_header_styles() {

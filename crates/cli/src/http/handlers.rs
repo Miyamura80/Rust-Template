@@ -1,7 +1,7 @@
 //! Route handlers for `/healthz` and `/api/v1`.
 
 use super::idempotency::run_idempotent;
-use super::problem::{incoming_run_id, insert_run_id, problem, status_for};
+use super::problem::{incoming_run_id, ok_json, ApiError};
 use super::AppState;
 use axum::{
     body::Bytes,
@@ -10,8 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
-use engine::types::ErrorCode;
-use engine::{Ctx, Identity};
+use engine::{CommandError, CommandSchema, Ctx, Identity, Surface};
 use serde_json::{json, Value};
 
 pub(super) async fn healthz() -> impl IntoResponse {
@@ -20,12 +19,7 @@ pub(super) async fn healthz() -> impl IntoResponse {
 
 /// List commands exposed to the API, with their JSON Schemas (introspection).
 pub(super) async fn list_commands(State(st): State<AppState>) -> impl IntoResponse {
-    let schemas: Vec<_> = st
-        .registry
-        .schemas()
-        .into_iter()
-        .filter(|s| s.expose.api)
-        .collect();
+    let schemas: Vec<CommandSchema> = st.registry.visible(Surface::Api).cloned().collect();
     Json(schemas)
 }
 
@@ -37,35 +31,15 @@ pub(super) async fn run_command(
     identity: Option<Extension<Identity>>,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    // Only API-exposed commands are reachable over HTTP; anything else - unknown
-    // or CLI-only - is a 404 with no distinction (don't leak the CLI surface).
-    let schema = match st.registry.schema(&name) {
-        Some(s) if s.expose.api => s,
-        _ => {
-            return problem(
-                StatusCode::NOT_FOUND,
-                ErrorCode::NotFound,
-                format!("unknown command: {name}"),
-                None,
-            )
-        }
-    };
-
+) -> Result<Response, ApiError> {
+    // Unknown and CLI-only commands are the same 404 (don't leak the CLI
+    // surface).
+    let schema = st.registry.lookup(Surface::Api, &name)?;
     let args: Value = if body.is_empty() {
         Value::Null
     } else {
-        match serde_json::from_slice(&body) {
-            Ok(v) => v,
-            Err(e) => {
-                return problem(
-                    StatusCode::BAD_REQUEST,
-                    ErrorCode::InvalidInput,
-                    format!("invalid JSON body: {e}"),
-                    None,
-                )
-            }
-        }
+        serde_json::from_slice(&body)
+            .map_err(|e| CommandError::InvalidInput(format!("invalid JSON body: {e}")))?
     };
 
     // Honor an inbound run/trace id if provided, else mint a fresh one.
@@ -73,22 +47,13 @@ pub(super) async fn run_command(
     if let Some(id) = incoming_run_id(&headers) {
         cx = cx.with_request_id(id);
     }
-    let run_id = cx.request_id.clone();
-
     if schema.mutating {
         return run_idempotent(&st, &name, args, &cx, &headers).await;
     }
-
-    match st.registry.call(&name, args, &cx).await {
-        Ok(value) => {
-            let mut resp = Json(value).into_response();
-            insert_run_id(resp.headers_mut(), &run_id);
-            resp
-        }
-        Err(e) => {
-            let code = e.error_code();
-            problem(status_for(&e), code, e.to_string(), Some(&run_id))
-        }
+    let run_id = cx.request_id.as_str();
+    match st.registry.call(Surface::Api, &name, args, &cx).await {
+        Ok(value) => Ok(ok_json(StatusCode::OK, value, run_id)),
+        Err(e) => Err(ApiError::from(e).run_id(run_id)),
     }
 }
 

@@ -11,9 +11,9 @@ requests into `CommandRegistry::call` and results back out.
 - **One contract per command.** `Input` / `Output` derive `JsonSchema`; the same
   schemas become the CLI args, the REST body and the MCP `inputSchema` /
   `outputSchema`.
-- **Policy on the command, not the transport.** `mutating()`, `risk()`,
-  `expose()` and the required auth scope are declared once and enforced by the
-  registry or read by each transport.
+- **Policy on the command, not the transport.** `risk()` (side effects) and
+  `expose()` (which `Surface`s see it) are declared once; `CommandRegistry::call`
+  enforces visibility and the auth scope for every transport.
 - **Errors are user-facing.** `CommandError` text reaches people and models;
   upstream details go through `CommandError::internal`, which logs them.
 
@@ -32,11 +32,13 @@ requests into `CommandRegistry::call` and results back out.
 ## Usage
 
 ```rust
-use engine::{AppContext, CommandRegistry, Ctx};
+use engine::{AppContext, CommandRegistry, Ctx, Surface};
 
 let caps = AppContext::default().with_db(engine::db::Db::in_memory().await?);
 let registry = CommandRegistry::new();
-let out = registry.call("ping", serde_json::json!({}), &Ctx::new(&caps)).await?;
+let out = registry
+    .call(Surface::Cli, "ping", serde_json::json!({}), &Ctx::new(&caps))
+    .await?;
 ```
 
 ## Adding commands

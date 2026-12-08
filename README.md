@@ -105,7 +105,7 @@ gen_tool_docs` after adding one.
 
 ### Mutating commands and auth
 
-A command that overrides `mutating() -> true` needs an `Idempotency-Key`
+A command whose `risk()` is `Write` or `Dangerous` needs an `Idempotency-Key`
 header over REST; a retry with the same key replays the first response. Outside
 `dev_env: dev`, `/api/v1/commands*` and `/mcp` require an API key:
 

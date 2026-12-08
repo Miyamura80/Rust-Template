@@ -8,28 +8,24 @@
 //! The CLI and MCP transports are unaffected. Persistence lives in
 //! `engine::idempotency`.
 
-use super::problem::{insert_run_id, problem, status_for};
+use super::problem::{ok_json, ApiError};
 use super::AppState;
 use axum::{
     http::{HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
-    Json,
+    response::Response,
 };
 use engine::idempotency::{request_hash, validate_key, Claim, IdempotencyStore};
-use engine::types::ErrorCode;
-use engine::Ctx;
+use engine::{CommandError, Ctx, Db, Surface};
 use serde_json::Value;
+use std::time::Duration;
 
-/// Principal namespace for unauthenticated callers (auth disabled).
-const ANONYMOUS: &str = "anonymous";
+/// How often [`spawn_sweeper`] deletes expired keys.
+const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 
-fn storage_error(run_id: &str, e: sqlx::Error) -> Response {
+fn store_unavailable(e: sqlx::Error) -> CommandError {
     tracing::error!(error = %e, "idempotency store failed");
-    problem(
-        StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::DependencyMissing,
+    CommandError::DependencyMissing(
         "the idempotency store is unavailable; retry the request".into(),
-        Some(run_id),
     )
 }
 
@@ -40,56 +36,48 @@ pub(super) async fn run_idempotent(
     args: Value,
     cx: &Ctx<'_>,
     headers: &HeaderMap,
-) -> Response {
+) -> Result<Response, ApiError> {
     let run_id = cx.request_id.as_str();
-    let key = match validate_key(headers.get("idempotency-key").and_then(|v| v.to_str().ok())) {
-        Ok(k) => k,
-        Err(msg) => {
-            return problem(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorCode::InvalidInput,
-                msg,
-                Some(run_id),
-            )
-        }
+    let fail = |e: ApiError| e.run_id(run_id);
+    // The idempotency contract answers key problems with 422, not 400.
+    let unprocessable = |msg: String| {
+        fail(
+            ApiError::from(CommandError::InvalidInput(msg))
+                .with_status(StatusCode::UNPROCESSABLE_ENTITY),
+        )
     };
-    let db = match cx.db() {
-        Ok(db) => db,
-        Err(e) => return problem(status_for(&e), e.error_code(), e.to_string(), Some(run_id)),
-    };
-    let store = IdempotencyStore::new(db);
-    let user = cx
-        .identity
-        .as_ref()
-        .map_or(ANONYMOUS, |i| i.subject.as_str());
+
+    let key = validate_key(headers.get("idempotency-key").and_then(|v| v.to_str().ok()))
+        .map_err(unprocessable)?;
+    let store = IdempotencyStore::new(cx.db().map_err(|e| fail(e.into()))?);
+    let user = cx.subject();
     let hash = request_hash(&args);
 
-    match store.claim(user, name, &key, &hash).await {
-        Err(e) => return storage_error(run_id, e),
-        Ok(Claim::Acquired) => {}
-        Ok(Claim::Replay { status, body }) => {
+    match store
+        .claim(user, name, &key, &hash)
+        .await
+        .map_err(|e| fail(store_unavailable(e).into()))?
+    {
+        Claim::Acquired => {}
+        Claim::Replay { status, body } => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-            let mut resp = (status, Json(body)).into_response();
-            insert_run_id(resp.headers_mut(), run_id);
+            let mut resp = ok_json(status, body, run_id);
             resp.headers_mut()
                 .insert("idempotent-replayed", HeaderValue::from_static("true"));
-            return resp;
+            return Ok(resp);
         }
-        Ok(Claim::PayloadMismatch) => {
-            return problem(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorCode::InvalidInput,
+        Claim::PayloadMismatch => {
+            return Err(unprocessable(
                 "Idempotency-Key was already used with a different request payload".into(),
-                Some(run_id),
-            )
+            ))
         }
-        Ok(Claim::InFlight) => {
-            return problem(
-                StatusCode::CONFLICT,
-                ErrorCode::Conflict,
-                "a request with this Idempotency-Key is still in progress".into(),
-                Some(run_id),
-            )
+        Claim::InFlight => {
+            return Err(fail(
+                CommandError::Conflict(
+                    "a request with this Idempotency-Key is still in progress".into(),
+                )
+                .into(),
+            ))
         }
     }
 
@@ -97,17 +85,14 @@ pub(super) async fn run_idempotent(
     // between the side effect and `complete`, the row stays in flight and
     // retries get 409 until the TTL sweep; inherent to idempotency over
     // external effects, bounded rather than prevented.
-    let result = st.registry.call(name, args, cx).await;
-    let resp = match result {
+    match st.registry.call(Surface::Api, name, args, cx).await {
         Ok(value) => {
             if let Err(e) = store.complete(user, name, &key, 200, &value).await {
                 // The side effect happened; report success but log loudly: a
                 // retry will now see an in-flight row (409), never a re-run.
                 tracing::error!(error = %e, "idempotency: caching the response failed");
             }
-            let mut resp = Json(value).into_response();
-            insert_run_id(resp.headers_mut(), run_id);
-            resp
+            Ok(ok_json(StatusCode::OK, value, run_id))
         }
         Err(e) => {
             if e.is_client_error() {
@@ -115,17 +100,24 @@ pub(super) async fn run_idempotent(
                     tracing::error!(error = %re, "idempotency: releasing the claim failed");
                 }
             }
-            return problem(status_for(&e), e.error_code(), e.to_string(), Some(run_id));
-        }
-    };
-
-    // Opportunistic TTL sweep on ~1% of successful claims (no scheduler ships
-    // with the template); call `cleanup_expired` from a cron job instead if
-    // you have one.
-    if uuid::Uuid::new_v4().as_bytes()[0] < 3 {
-        if let Err(e) = store.cleanup_expired().await {
-            tracing::warn!(error = %e, "idempotency: cleanup failed");
+            Err(fail(e.into()))
         }
     }
-    resp
+}
+
+/// Delete expired idempotency keys every [`SWEEP_EVERY`] for the life of the
+/// server. Off the request path; a deploy with its own scheduler can call
+/// `IdempotencyStore::cleanup_expired` from there instead.
+pub(crate) fn spawn_sweeper(db: Db) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(SWEEP_EVERY);
+        loop {
+            tick.tick().await;
+            match IdempotencyStore::new(&db).cleanup_expired().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(deleted = n, "idempotency: expired keys removed"),
+                Err(e) => tracing::warn!(error = %e, "idempotency: cleanup failed"),
+            }
+        }
+    });
 }

@@ -96,28 +96,17 @@ fn check_production_safety() -> Check {
     let Ok(cfg) = app_config::try_get_config() else {
         return Check::new("production_safety", CheckStatus::Fail, "config not loaded");
     };
-    if cfg.dev_env == "dev" {
+    if cfg.is_dev() {
         return Check::new("production_safety", CheckStatus::Pass, "dev environment");
     }
-    if !cfg.auth_enabled() {
-        return Check::new(
+    match cfg.production_warnings().as_slice() {
+        [] => Check::new(
             "production_safety",
-            CheckStatus::Warn,
-            "API-key auth is disabled outside dev; unset auth.enabled",
-        );
+            CheckStatus::Pass,
+            "auth on, CORS allowlist set",
+        ),
+        warnings => Check::new("production_safety", CheckStatus::Warn, warnings.join("; ")),
     }
-    if cfg.server.cors_allow_origins.is_empty() {
-        return Check::new(
-            "production_safety",
-            CheckStatus::Warn,
-            "CORS is permissive; set server.cors_allow_origins",
-        );
-    }
-    Check::new(
-        "production_safety",
-        CheckStatus::Pass,
-        "auth on, CORS allowlist set",
-    )
 }
 
 async fn check_database(cx: &Ctx<'_>) -> Check {

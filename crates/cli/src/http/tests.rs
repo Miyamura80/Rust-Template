@@ -121,8 +121,8 @@ fn status_for_maps_command_error_codes() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        status_for(&CommandError::Unsupported("x".into())),
-        StatusCode::UNPROCESSABLE_ENTITY
+        status_for(&CommandError::DependencyMissing("x".into())),
+        StatusCode::SERVICE_UNAVAILABLE
     );
 }
 

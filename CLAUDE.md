@@ -29,8 +29,8 @@ Layering (top calls down, never the reverse; `make import_lint` enforces engine 
 - **Transports:** `crates/cli` (`appctl`; `cli` / `http-api` / `mcp` cargo
   features) and `crates/mcp` (`app-mcp`, rmcp server). HTTP-only concerns
   (auth middleware, Idempotency-Key, CORS) live in `crates/cli/src/http/`.
-- **Engine:** `Command` trait (`crates/engine/src/commands/mod.rs:125`), registry
-  `call` checks scopes then runs (`registry.rs:94`). `Ctx` carries `request_id`,
+- **Engine:** `Command` trait (`crates/engine/src/commands/mod.rs:143`), registry
+  `call(Surface, ..)` checks exposure and scopes, then runs (`registry.rs:107`). `Ctx` carries `request_id`,
   `identity`, `db()`, `llm()`.
 - **Infra:** `engine::db` (sqlx `Any`: SQLite or Postgres by URL; migrations in
   `crates/engine/migrations/` must stay portable), `engine::llm`
@@ -41,24 +41,25 @@ Layering (top calls down, never the reverse; `make import_lint` enforces engine 
 
 1. `make new name=<cmd>`; Input/Output derive `JsonSchema`. It self-registers as
    a CLI command, `POST /api/v1/commands/<cmd>` and an MCP tool.
-2. Side effects -> `fn mutating() -> true`; irreversible -> `risk() -> Risk::Dangerous`
-   (MCP `destructiveHint`, hidden by `/mcp?dangerous_tools=false`). Admin-only ->
-   `expose() -> Expose::cli_only()`.
+2. Side effects -> `risk() -> Risk::Write`; irreversible -> `Risk::Dangerous` (MCP
+   `destructiveHint`, hidden by `/mcp?dangerous_tools=false`). `risk` is the only
+   side-effect knob: above `Read` means mutating. Admin-only ->
+   `expose() -> Expose::cli_only()`; the registry hides it from other `Surface`s.
 3. Add it to `GROUPS` in `crates/mcp/tests/tool_docs.rs`, run `make gen_tool_docs`.
 4. Errors: return `CommandError`; its text reaches users and models, so never put
    upstream error text in it (use `CommandError::internal`, which logs it).
 
 Mutating commands get REST `Idempotency-Key` enforcement (required; same key +
-same body replays, different body -> 422; `crates/cli/src/http/idempotency.rs:37`).
-Auth (`crates/cli/src/http/auth.rs:43`) is on unless `dev_env: dev`: `sk_` keys,
+same body replays, different body -> 422; `crates/cli/src/http/idempotency.rs:31`).
+Auth (`crates/cli/src/http/auth.rs:35`) is on unless `dev_env: dev`: `sk_` keys,
 SHA-256 stored, scopes `services:read` (non-mutating) / `services:execute`.
 
 ### MCP: headless vs enhanced
 
 Tools are headless by default (registry output -> `structuredContent`). An
-`Enhancer` (`crates/mcp/src/enhancers/mod.rs:50`) wraps one tool on MCP only:
+`Enhancer` (`crates/mcp/src/enhancers/mod.rs:51`) wraps one tool on MCP only:
 elicit, attach a `ui://` app, add content. Crash fallback never re-executes a
-mutating command (`crates/mcp/src/server.rs:99`). `can_elicit()` is false on
+mutating command (`EnhancedTool::recover`, `crates/mcp/src/enhancers/tool.rs:103`). `can_elicit()` is false on
 HTTP (JSON-response mode has no back-channel) and on 2026-07-28. Apps live in
 `crates/mcp/apps/<name>/` (bun, never npm); `dist/mcp-app.html` is committed and
 embedded with `include_str!`.

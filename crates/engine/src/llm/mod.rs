@@ -104,23 +104,37 @@ impl LlmError {
 }
 
 impl From<LlmError> for crate::CommandError {
+    /// Provider error bodies and transport errors stay in the log; the
+    /// returned text is ours (see [`crate::error`]).
     fn from(e: LlmError) -> Self {
         use crate::CommandError as E;
         match e {
+            // These texts are ours: a config key, the caller's model string,
+            // a refusal category.
             LlmError::MissingKey { .. } | LlmError::UnknownModel(_) => {
                 E::DependencyMissing(e.to_string())
             }
-            LlmError::Http { status: 400, .. } | LlmError::Refusal(_) => {
-                E::InvalidInput(e.to_string())
-            }
+            LlmError::Refusal(_) => E::InvalidInput(e.to_string()),
             LlmError::Http {
-                status: 401 | 403,
-                provider,
-                ..
-            } => E::DependencyMissing(format!("{provider} rejected the configured API key")),
-            LlmError::Http { .. } | LlmError::Network(_) => E::NetworkError(e.to_string()),
+                provider, status, ..
+            } => {
+                tracing::warn!(error = %e, "llm request failed");
+                match status {
+                    400 => E::InvalidInput(format!(
+                        "{provider} rejected the request (HTTP 400); check the prompt, model and max_tokens"
+                    )),
+                    401 | 403 => {
+                        E::DependencyMissing(format!("{provider} rejected the configured API key"))
+                    }
+                    _ => E::NetworkError(format!("{provider} returned HTTP {status}")),
+                }
+            }
+            LlmError::Network(_) => {
+                tracing::warn!(error = %e, "llm request failed");
+                E::NetworkError("could not reach the LLM provider".into())
+            }
             LlmError::Timeout => E::Timeout,
-            LlmError::BadResponse(_) => E::internal("llm", e),
+            LlmError::BadResponse(_) => E::internal("the LLM returned an unexpected response", e),
         }
     }
 }

@@ -56,6 +56,10 @@ If an enhancer fails, the server falls back to the headless result. It never
 re-executes a mutating command: it reuses the cached result or returns the
 error.
 
+For a host that misbehaves, `mcp.disable_enhancers` serves every tool headless
+and `mcp.disable_apps` keeps enhancers but attaches no apps (env:
+`APP__MCP__DISABLE_ENHANCERS=true`, `APP__MCP__DISABLE_APPS=true`).
+
 Apps live in `crates/mcp/apps/<name>/` (bun + vite singlefile). The built
 `dist/mcp-app.html` is committed and embedded with `include_str!`; `make
 build_apps` rebuilds and `make test_apps` runs their tests.

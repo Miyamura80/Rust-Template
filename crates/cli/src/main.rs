@@ -77,27 +77,24 @@ enum Commands {
     },
 }
 
-/// Build the shared capabilities from config. `strict` (the server) exits
-/// when a configured dependency is unreachable; otherwise (one-shot CLI calls,
-/// stdio MCP) it warns and continues without it, so commands that do not need
-/// the database still work.
+/// The loaded config, or exit with a hint (the server cannot run without it).
+#[cfg(feature = "http-api")]
+fn config_or_exit() -> &'static app_config::AppConfig {
+    app_config::try_get_config().unwrap_or_else(|e| {
+        eprintln!("error: failed to load configuration: {e}");
+        eprintln!(
+            "hint: ensure global_config.yaml exists, or set APP_CONFIG_PATH \
+             to point at your config file."
+        );
+        std::process::exit(1);
+    })
+}
+
+/// Connect the capabilities `cfg` configures. `strict` (the server) exits when
+/// one is unreachable; otherwise it warns and continues without it, so
+/// commands that do not need the database still work.
 #[cfg(any(feature = "cli", feature = "http-api", feature = "mcp"))]
-pub(crate) async fn load_caps(strict: bool) -> engine::AppContext {
-    let cfg = match app_config::try_get_config() {
-        Ok(c) => c,
-        Err(e) if !strict => {
-            eprintln!("warning: configuration failed to load ({e}); running without a database");
-            return engine::AppContext::default();
-        }
-        Err(e) => {
-            eprintln!("error: failed to load configuration: {e}");
-            eprintln!(
-                "hint: ensure global_config.yaml exists, or set APP_CONFIG_PATH \
-                 to point at your config file."
-            );
-            std::process::exit(1);
-        }
-    };
+async fn connect(cfg: &app_config::AppConfig, strict: bool) -> engine::AppContext {
     match engine::AppContext::from_config(cfg).await {
         Ok(caps) => caps,
         Err(e) if strict => {
@@ -109,6 +106,49 @@ pub(crate) async fn load_caps(strict: bool) -> engine::AppContext {
             eprintln!("warning: {e}; continuing without a database");
             engine::AppContext::default()
         }
+    }
+}
+
+/// Capabilities for one-shot CLI calls and stdio MCP: best effort, never exits.
+#[cfg(any(feature = "cli", feature = "mcp"))]
+pub(crate) async fn load_caps_lenient() -> engine::AppContext {
+    match app_config::try_get_config() {
+        Ok(cfg) => connect(cfg, false).await,
+        Err(e) => {
+            eprintln!("warning: configuration failed to load ({e}); running without a database");
+            engine::AppContext::default()
+        }
+    }
+}
+
+/// `appctl serve`: load config once, check it is safe to start, then serve.
+#[cfg(feature = "http-api")]
+async fn serve(host: Option<String>, port: Option<u16>) {
+    let cfg = config_or_exit();
+    let caps = connect(cfg, true).await;
+    let auth_required = cfg.auth_enabled();
+    if auth_required && caps.db().is_none() {
+        eprintln!("error: auth is enabled but no database is configured (API keys live there).");
+        eprintln!("hint: set database.url, or auth.enabled: false for local development.");
+        std::process::exit(1);
+    }
+    for warning in cfg.production_warnings() {
+        eprintln!("warning: {warning}");
+    }
+    if let Some(db) = caps.db() {
+        http::spawn_sweeper(db.clone());
+    }
+    let state = http::AppState {
+        caps: std::sync::Arc::new(caps),
+        registry: std::sync::Arc::new(CommandRegistry::new()),
+        auth_required,
+    };
+    let host = host.unwrap_or_else(|| cfg.server.host.clone());
+    let port = port.unwrap_or(cfg.server.port);
+    let settings = http::ServeSettings::from_config(cfg);
+    if let Err(e) = http::run_server(&host, port, state, &settings).await {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
     }
 }
 
@@ -142,29 +182,10 @@ async fn main() {
         Commands::List { json } => call::cmd_list(&CommandRegistry::new(), json),
         #[cfg(feature = "cli")]
         Commands::Call { cmd, args, timeout } => {
-            let caps = load_caps(false).await;
+            let caps = load_caps_lenient().await;
             call::cmd_call(&caps, &CommandRegistry::new(), &cmd, &args, timeout).await
         }
         #[cfg(feature = "http-api")]
-        Commands::Serve { host, port } => {
-            let ctx = load_caps(true).await;
-            let registry = CommandRegistry::new();
-            let config = match app_config::try_get_config() {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("error: failed to load configuration: {e}");
-                    eprintln!(
-                        "hint: ensure global_config.yaml exists, or set APP_CONFIG_PATH \
-                         to point at your config file."
-                    );
-                    std::process::exit(1);
-                }
-            };
-            let cfg = &config.server;
-            let host = host.unwrap_or_else(|| cfg.host.clone());
-            let port = port.unwrap_or(cfg.port);
-            let settings = http::ServeSettings::from_config(config);
-            http::run_server(host, port, ctx, registry, settings).await
-        }
+        Commands::Serve { host, port } => serve(host, port).await,
     }
 }

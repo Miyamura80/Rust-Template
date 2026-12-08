@@ -4,9 +4,9 @@
 //! `expose().mcp` is true becomes a tool, so adding a command needs no MCP
 //! code (MCP-Template's "(MCP) Nothing - auto-registers" step).
 
-use crate::enhancers::{self, EnhancedTool, APPS_EXTENSION, APP_MIME_TYPE};
+use crate::enhancers::{self, EnhancedTool, Enhancer, Recovery, APPS_EXTENSION, APP_MIME_TYPE};
 use crate::tools::{to_result, to_tool};
-use engine::{AppContext, CommandError, CommandRegistry, CommandSchema, Ctx, Identity, Risk};
+use engine::{AppContext, CommandRegistry, CommandSchema, Ctx, Identity, Risk, Surface};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ExtensionCapabilities, Implementation,
     ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams,
@@ -26,6 +26,10 @@ pub struct McpOptions {
     pub version: String,
     /// Optional `instructions` sent to the client at initialization.
     pub instructions: Option<String>,
+    /// Use registered enhancers (`mcp.disable_enhancers` turns them off).
+    pub enhancers: bool,
+    /// Let enhancers attach `ui://` apps (`mcp.disable_apps` turns them off).
+    pub apps: bool,
 }
 
 impl Default for McpOptions {
@@ -34,6 +38,8 @@ impl Default for McpOptions {
             name: "appctl".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             instructions: None,
+            enhancers: true,
+            apps: true,
         }
     }
 }
@@ -41,9 +47,9 @@ impl Default for McpOptions {
 /// One handler instance per MCP session (cheap: everything is behind `Arc`).
 #[derive(Clone)]
 pub struct McpServer {
-    caps: Arc<AppContext>,
-    registry: Arc<CommandRegistry>,
-    options: Arc<McpOptions>,
+    pub(crate) caps: Arc<AppContext>,
+    pub(crate) registry: Arc<CommandRegistry>,
+    pub(crate) options: Arc<McpOptions>,
 }
 
 impl McpServer {
@@ -58,26 +64,35 @@ impl McpServer {
     /// The commands visible to this request. Over HTTP,
     /// `/mcp?dangerous_tools=false` hides `risk = dangerous` tools, so a host
     /// can connect a "safe" profile of the same server.
-    fn visible(&self, context: &RequestContext<RoleServer>) -> Vec<CommandSchema> {
+    fn visible<'s>(
+        &'s self,
+        context: &RequestContext<RoleServer>,
+    ) -> impl Iterator<Item = &'s CommandSchema> {
         let hide_dangerous = http_parts(context)
             .and_then(|p| p.uri.query())
             .is_some_and(|q| q.split('&').any(|kv| kv == "dangerous_tools=false"));
         self.registry
-            .schemas()
-            .into_iter()
-            .filter(|s| s.expose.mcp)
-            .filter(|s| !(hide_dangerous && s.risk == Risk::Dangerous))
-            .collect()
+            .visible(Surface::Mcp)
+            .filter(move |s| !(hide_dangerous && s.risk == Risk::Dangerous))
     }
-}
 
-/// `to_tool` plus the enhancer's app declaration (`_meta.ui.resourceUri`).
-fn tool_def(schema: &CommandSchema) -> Tool {
-    let mut tool = to_tool(schema);
-    if let Some(uri) = enhancers::find(&schema.name).and_then(|e| e.app_uri()) {
-        tool.meta = Some(enhancers::app_meta(uri));
+    /// The enhancer for `tool`, unless enhancers are switched off.
+    fn enhancer(&self, tool: &str) -> Option<&'static dyn Enhancer> {
+        self.options
+            .enhancers
+            .then(|| enhancers::find(tool))
+            .flatten()
     }
-    tool
+
+    /// `to_tool` plus the enhancer's app declaration (`_meta.ui.resourceUri`).
+    fn tool_def(&self, schema: &CommandSchema) -> Tool {
+        let mut tool = to_tool(schema);
+        let app = self.enhancer(&schema.name).and_then(|e| e.app_uri());
+        if let Some(uri) = app.filter(|_| self.options.apps) {
+            tool.meta = Some(enhancers::app_meta(uri));
+        }
+        tool
+    }
 }
 
 /// The HTTP request behind this MCP request, when served over streamable HTTP
@@ -89,35 +104,6 @@ fn http_parts(context: &RequestContext<RoleServer>) -> Option<&http::request::Pa
 /// The caller identity the HTTP auth middleware attached, if any.
 fn identity(context: &RequestContext<RoleServer>) -> Option<Identity> {
     http_parts(context).and_then(|p| p.extensions.get::<Identity>().cloned())
-}
-
-impl McpServer {
-    /// An enhancer failed. A failure of the command itself (from
-    /// `tool.call()`) is the answer. Otherwise reuse a completed result, or
-    /// re-run a read-only command headless; a mutating command is never
-    /// executed twice.
-    async fn fallback(
-        &self,
-        name: &str,
-        err: CommandError,
-        tool: &mut EnhancedTool,
-        args: Value,
-        cx: &Ctx<'_>,
-    ) -> Result<Value, CommandError> {
-        if tool.call_failed {
-            return Err(err);
-        }
-        tracing::warn!(tool = name, error = %err, "enhancer failed; falling back");
-        if let Some(done) = tool.call_result.take() {
-            return Ok(done);
-        }
-        if tool.schema.mutating || err.is_client_error() {
-            return Err(err);
-        }
-        tool.app_uri = None;
-        tool.extra_content.clear();
-        self.registry.call(name, args, cx).await
-    }
 }
 
 /// Add the enhancer's app reference and extra content to a result.
@@ -157,15 +143,15 @@ impl ServerHandler for McpServer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let tools = self.visible(&context).iter().map(tool_def).collect();
+        let tools = self.visible(&context).map(|s| self.tool_def(s)).collect();
         Ok(ListToolsResult::with_all_items(tools))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
         self.registry
-            .schema(name)
-            .filter(|s| s.expose.mcp)
-            .map(|s| tool_def(&s))
+            .lookup(Surface::Mcp, name)
+            .ok()
+            .map(|s| self.tool_def(s))
     }
 
     async fn list_resources(
@@ -208,7 +194,7 @@ impl ServerHandler for McpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.as_ref();
-        let Some(schema) = self.visible(&context).into_iter().find(|s| s.name == name) else {
+        let Some(schema) = self.visible(&context).find(|s| s.name == name) else {
             return Err(McpError::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -217,22 +203,17 @@ impl ServerHandler for McpServer {
         let args = request.arguments.map(Value::Object).unwrap_or(Value::Null);
         let cx = Ctx::new(&self.caps).with_identity(identity(&context));
         tracing::info!(tool = name, run_id = %cx.request_id, "mcp tools/call");
-        let Some(enhancer) = enhancers::find(name) else {
-            return Ok(to_result(self.registry.call(name, args, &cx).await).into());
+        let headless = |args| self.registry.call(Surface::Mcp, name, args, &cx);
+        let Some(enhancer) = self.enhancer(name) else {
+            return Ok(to_result(headless(args).await).into());
         };
-        let mut tool = EnhancedTool::new(
-            schema,
-            args.clone(),
-            self.caps.clone(),
-            self.registry.clone(),
-            cx.identity.clone(),
-            cx.request_id.clone(),
-            &context,
-        );
-        let outcome = enhancer.run(&mut tool).await;
-        let result = match outcome {
+        let mut tool = EnhancedTool::new(self, schema, args.clone(), &cx, &context);
+        let result = match enhancer.run(&mut tool).await {
             Ok(v) => Ok(v),
-            Err(e) => self.fallback(name, e, &mut tool, args, &cx).await,
+            Err(e) => match tool.recover(e) {
+                Recovery::Answer(r) => r,
+                Recovery::RerunHeadless => headless(args).await,
+            },
         };
         Ok(decorate(to_result(result), tool).into())
     }

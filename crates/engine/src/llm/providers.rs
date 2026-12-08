@@ -87,67 +87,116 @@ impl Provider {
     }
 }
 
+/// The two request/response shapes the providers speak.
+#[derive(Debug, Clone, Copy)]
+enum Wire {
+    /// Anthropic Messages API.
+    Messages,
+    /// OpenAI-compatible Chat Completions (every other provider).
+    ChatCompletions,
+}
+
+impl Wire {
+    fn of(provider: Provider) -> Self {
+        match provider {
+            Provider::Anthropic => Wire::Messages,
+            _ => Wire::ChatCompletions,
+        }
+    }
+
+    fn request(
+        self,
+        http: &reqwest::Client,
+        base: &str,
+        key: &str,
+        model_id: &str,
+        req: &LlmRequest,
+        max_tokens: u32,
+    ) -> reqwest::RequestBuilder {
+        match self {
+            Wire::Messages => {
+                // Current Claude models reject sampling parameters, so no
+                // temperature here.
+                let mut body = json!({
+                    "model": model_id,
+                    "max_tokens": max_tokens,
+                    "messages": [{ "role": "user", "content": req.prompt }],
+                });
+                if let Some(s) = &req.system {
+                    body["system"] = json!(s);
+                }
+                http.post(format!("{base}/messages"))
+                    .header("x-api-key", key)
+                    .header("anthropic-version", ANTHROPIC_VERSION)
+                    .json(&body)
+            }
+            Wire::ChatCompletions => {
+                let mut messages = Vec::new();
+                if let Some(s) = &req.system {
+                    messages.push(json!({ "role": "system", "content": s }));
+                }
+                messages.push(json!({ "role": "user", "content": req.prompt }));
+                let mut body = json!({
+                    "model": model_id,
+                    "max_tokens": max_tokens,
+                    "messages": messages,
+                });
+                if let Some(t) = req.temperature {
+                    body["temperature"] = json!(t);
+                }
+                http.post(format!("{base}/chat/completions"))
+                    .bearer_auth(key)
+                    .json(&body)
+            }
+        }
+    }
+
+    fn parse(self, body: &Value) -> Result<String, LlmError> {
+        match self {
+            Wire::Messages => anthropic_text(body),
+            Wire::ChatCompletions => body["choices"][0]["message"]["content"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| LlmError::BadResponse("no choices[0].message.content".into())),
+        }
+    }
+}
+
+/// Where and how to reach one model: the resolved provider, endpoint and key.
+pub(super) struct Target<'a> {
+    pub provider: Provider,
+    pub base_url: &'a str,
+    pub key: &'a str,
+    pub model_id: &'a str,
+}
+
 /// One HTTP call, no retries.
 pub(super) async fn send(
     http: &reqwest::Client,
-    provider: Provider,
-    base_url: &str,
-    key: &str,
-    model_id: &str,
+    t: &Target<'_>,
     req: &LlmRequest,
     max_tokens: u32,
 ) -> Result<String, LlmError> {
-    let base = base_url.trim_end_matches('/');
-    let builder = match provider {
-        Provider::Anthropic => {
-            // Current Claude models reject sampling parameters, so no
-            // temperature here.
-            let mut body = json!({
-                "model": model_id,
-                "max_tokens": max_tokens,
-                "messages": [{ "role": "user", "content": req.prompt }],
-            });
-            if let Some(s) = &req.system {
-                body["system"] = json!(s);
+    let wire = Wire::of(t.provider);
+    let base = t.base_url.trim_end_matches('/');
+    let resp = wire
+        .request(http, base, t.key, t.model_id, req, max_tokens)
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                LlmError::Timeout
+            } else {
+                LlmError::Network(e.without_url().to_string())
             }
-            http.post(format!("{base}/messages"))
-                .header("x-api-key", key)
-                .header("anthropic-version", ANTHROPIC_VERSION)
-                .json(&body)
-        }
-        _ => {
-            let mut messages = Vec::new();
-            if let Some(s) = &req.system {
-                messages.push(json!({ "role": "system", "content": s }));
-            }
-            messages.push(json!({ "role": "user", "content": req.prompt }));
-            let mut body = json!({
-                "model": model_id,
-                "max_tokens": max_tokens,
-                "messages": messages,
-            });
-            if let Some(t) = req.temperature {
-                body["temperature"] = json!(t);
-            }
-            http.post(format!("{base}/chat/completions"))
-                .bearer_auth(key)
-                .json(&body)
-        }
-    };
-
-    let resp = builder.send().await.map_err(|e| {
-        if e.is_timeout() {
-            LlmError::Timeout
-        } else {
-            LlmError::Network(e.without_url().to_string())
-        }
-    })?;
+        })?;
     let status = resp.status();
     let body: Value = resp
         .json()
         .await
         .map_err(|e| LlmError::BadResponse(e.without_url().to_string()))?;
     if !status.is_success() {
+        // Kept for the log only; `From<LlmError> for CommandError` drops it.
         let message = body["error"]["message"]
             .as_str()
             .unwrap_or("no error message")
@@ -155,18 +204,12 @@ pub(super) async fn send(
             .take(300)
             .collect();
         return Err(LlmError::Http {
-            provider: provider.name(),
+            provider: t.provider.name(),
             status: status.as_u16(),
             message,
         });
     }
-    match provider {
-        Provider::Anthropic => anthropic_text(&body),
-        _ => body["choices"][0]["message"]["content"]
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| LlmError::BadResponse("no choices[0].message.content".into())),
-    }
+    wire.parse(&body)
 }
 
 /// Concatenated text blocks of a Messages API response. A `refusal` stop

@@ -44,6 +44,10 @@ mcp:
   allowed_hosts: []
   # Browser origins accepted on /mcp. Empty = no Origin validation.
   allowed_origins: []
+  # Escape hatches for misbehaving hosts: serve every tool headless, or keep
+  # enhancers but attach no ui:// apps.
+  disable_enhancers: false
+  disable_apps: false
 
 ########################################################
 # LLMs

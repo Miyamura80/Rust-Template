@@ -63,8 +63,8 @@ impl Command for ApiKeyCreate {
     fn expose(&self) -> Expose {
         Expose::cli_only()
     }
-    fn mutating(&self) -> bool {
-        true
+    fn risk(&self) -> Risk {
+        Risk::Write
     }
     async fn run(
         &self,

@@ -7,7 +7,7 @@
 //! reloads. It is **CLI-only**: over HTTP or MCP it would let any caller
 //! rewrite server settings (auth, CORS, database URL).
 
-use crate::commands::{Command, CommandError, Expose};
+use crate::commands::{Command, CommandError, Expose, Risk};
 use crate::context::Ctx;
 use crate::register_command;
 use async_trait::async_trait;
@@ -180,8 +180,8 @@ impl Command for ConfigSet {
     fn expose(&self) -> Expose {
         Expose::cli_only()
     }
-    fn mutating(&self) -> bool {
-        true
+    fn risk(&self) -> Risk {
+        Risk::Write
     }
     async fn run(
         &self,

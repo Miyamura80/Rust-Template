@@ -13,29 +13,26 @@ use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotation
 use serde_json::Value;
 use std::sync::Arc;
 
-/// JSON Schema object for a tool's `inputSchema`. MCP requires
-/// `type: object`; a schema that is not an object becomes an empty object
-/// schema (it can then only be called with `{}`).
-fn input_schema(schema: &Value) -> JsonObject {
-    match schema {
-        Value::Object(m) if m.get("type").and_then(Value::as_str) == Some("object") => m.clone(),
-        _ => {
-            let mut m = JsonObject::new();
-            m.insert("type".into(), Value::String("object".into()));
-            m
-        }
-    }
-}
-
-/// `outputSchema` only when the output is an object: the spec requires
-/// `structuredContent` to be an object, so non-object outputs ship as text.
-fn output_schema(schema: &Value) -> Option<JsonObject> {
+/// The schema as a JSON object when it describes an object. MCP needs
+/// `inputSchema` to be `type: object`, and `outputSchema` only makes sense for
+/// object outputs (`structuredContent` must be an object; others ship as text).
+fn object_schema(schema: &Value) -> Option<JsonObject> {
     match schema {
         Value::Object(m) if m.get("type").and_then(Value::as_str) == Some("object") => {
             Some(m.clone())
         }
         _ => None,
     }
+}
+
+/// `inputSchema`: a non-object input becomes an empty object schema (callable
+/// only with `{}`).
+fn input_schema(schema: &Value) -> JsonObject {
+    object_schema(schema).unwrap_or_else(|| {
+        let mut m = JsonObject::new();
+        m.insert("type".into(), Value::String("object".into()));
+        m
+    })
 }
 
 /// Human-readable title: `config_show` -> `Config show`.
@@ -63,7 +60,7 @@ pub(crate) fn to_tool(schema: &CommandSchema) -> Tool {
     )
     .with_title(title_of(&schema.name))
     .with_annotations(annotations(schema));
-    if let Some(out) = output_schema(&schema.output_schema) {
+    if let Some(out) = object_schema(&schema.output_schema) {
         tool = tool.with_raw_output_schema(Arc::new(out));
     }
     tool
@@ -94,7 +91,7 @@ mod tests {
     #[test]
     fn greet_tool_has_object_schemas_and_read_only_hint() {
         let reg = CommandRegistry::new();
-        let tool = to_tool(&reg.schema("greet").unwrap());
+        let tool = to_tool(reg.schema("greet").unwrap());
         assert_eq!(tool.input_schema.get("type"), Some(&json!("object")));
         assert!(tool.output_schema.is_some());
         let ann = tool.annotations.unwrap();

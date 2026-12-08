@@ -32,6 +32,7 @@
 mod notes;
 mod tool;
 
+pub(crate) use tool::Recovery;
 pub use tool::{Elicited, EnhancedTool};
 
 use async_trait::async_trait;
@@ -90,12 +91,9 @@ macro_rules! register_app {
     };
 }
 
-/// The enhancer for `tool`, if one is registered. Disabled entirely with
-/// `MCP_DISABLE_ENHANCERS=1` (every tool then behaves headless).
+/// The enhancer registered for `tool`, if any. Whether enhancers are used at
+/// all is the server's call (`McpOptions::enhancers`).
 pub fn find(tool: &str) -> Option<&'static dyn Enhancer> {
-    if std::env::var_os("MCP_DISABLE_ENHANCERS").is_some_and(|v| !v.is_empty()) {
-        return None;
-    }
     inventory::iter::<EnhancerRegistration>
         .into_iter()
         .map(|r| r.0)

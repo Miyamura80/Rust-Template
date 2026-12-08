@@ -192,12 +192,12 @@ async fn missing_key_names_the_env_var() {
     let e = llm.complete(LlmRequest::new("q")).await.unwrap_err();
     assert!(e.to_string().contains("APP__GROQ_API_KEY"), "{e}");
     let ce: crate::CommandError = e.into();
-    assert_eq!(ce.error_code(), crate::types::ErrorCode::DependencyMissing);
+    assert_eq!(ce.error_code(), crate::ErrorCode::DependencyMissing);
 }
 
 #[test]
 fn errors_map_to_command_codes() {
-    use crate::types::ErrorCode as C;
+    use crate::ErrorCode as C;
     let code = |e: LlmError| crate::CommandError::from(e).error_code();
     assert_eq!(code(LlmError::Refusal(None)), C::InvalidInput);
     assert_eq!(code(LlmError::Timeout), C::Timeout);
@@ -208,6 +208,23 @@ fn errors_map_to_command_codes() {
     };
     assert_eq!(code(http(401)), C::DependencyMissing);
     assert_eq!(code(http(429)), C::NetworkError);
+}
+
+#[test]
+fn provider_and_transport_text_never_reaches_the_caller() {
+    let leaky = |status| LlmError::Http {
+        provider: "openai",
+        status,
+        message: "secret upstream detail".into(),
+    };
+    for e in [
+        leaky(400),
+        leaky(500),
+        LlmError::Network("dns error for internal-proxy.corp".into()),
+    ] {
+        let text = crate::CommandError::from(e).to_string();
+        assert!(!text.contains("secret") && !text.contains("corp"), "{text}");
+    }
 }
 
 #[tokio::test]

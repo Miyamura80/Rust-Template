@@ -5,8 +5,8 @@
 //!   is built once at process start and shared (behind an `Arc` in the HTTP
 //!   server's state).
 //! - [`Ctx`] is built **per request/invocation**. It borrows the shared
-//!   capabilities and carries request-scoped data: `request_id`, `deadline`
-//!   and the caller's `identity` (set by the auth layer).
+//!   capabilities and carries request-scoped data: `request_id` and the
+//!   caller's `identity` (set by the auth layer).
 //!
 //! Configuration is read through [`app_config::get_config`], the same way
 //! MCP-Template services read `global_config`.
@@ -14,10 +14,8 @@
 use crate::db::{Db, DbError};
 use crate::error::CommandError;
 use crate::llm::{LlmClient, LlmOps};
-use crate::types::new_run_id;
 use serde::Serialize;
 use std::sync::Arc;
-use std::time::Instant;
 
 /// Shared capabilities. [`AppContext::default`] has none (no database), which
 /// suits pure commands and tests; [`AppContext::from_config`] wires the real
@@ -59,6 +57,14 @@ impl AppContext {
     }
 }
 
+/// The subject used when no identity is present.
+pub const ANONYMOUS: &str = "anonymous";
+
+/// A fresh, unique id for one invocation (surfaced as `x-run-id`).
+pub fn new_run_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 /// Who is calling. Set by the transport's auth layer; `None` when auth is
 /// disabled (local dev, the CLI).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -73,9 +79,6 @@ pub struct Identity {
 pub struct Ctx<'a> {
     /// Unique id for this invocation (the `x-run-id` HTTP header).
     pub request_id: String,
-    /// Optional wall-clock deadline. Enforcement lives in the transport (tower
-    /// timeout, CLI `--timeout`); long-running commands may consult it.
-    pub deadline: Option<Instant>,
     /// The authenticated caller, if any.
     pub identity: Option<Identity>,
     caps: &'a AppContext,
@@ -86,7 +89,6 @@ impl<'a> Ctx<'a> {
     pub fn new(caps: &'a AppContext) -> Self {
         Self {
             request_id: new_run_id(),
-            deadline: None,
             identity: None,
             caps,
         }
@@ -98,14 +100,17 @@ impl<'a> Ctx<'a> {
         self
     }
 
-    pub fn with_deadline(mut self, deadline: Instant) -> Self {
-        self.deadline = Some(deadline);
-        self
-    }
-
     pub fn with_identity(mut self, identity: Option<Identity>) -> Self {
         self.identity = identity;
         self
+    }
+
+    /// The principal data is owned by: the identity's subject, or
+    /// [`ANONYMOUS`] when auth is off (CLI, local dev).
+    pub fn subject(&self) -> &str {
+        self.identity
+            .as_ref()
+            .map_or(ANONYMOUS, |i| i.subject.as_str())
     }
 
     /// The shared capability bundle.

@@ -5,7 +5,7 @@
 //! `error [CODE]: message` with a non-zero exit code.
 
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Table};
-use engine::{AppContext, CommandError, CommandRegistry, Ctx, ErrorCode};
+use engine::{AppContext, CommandError, CommandRegistry, Ctx, ErrorCode, Surface};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -48,11 +48,7 @@ fn fail(code: ErrorCode, message: impl std::fmt::Display) -> ! {
 
 /// `appctl list`: every CLI-exposed command with its risk and description.
 pub(crate) fn cmd_list(registry: &CommandRegistry, json: bool) {
-    let schemas: Vec<_> = registry
-        .schemas()
-        .into_iter()
-        .filter(|s| s.expose.cli)
-        .collect();
+    let schemas: Vec<_> = registry.visible(Surface::Cli).collect();
     if json {
         println!(
             "{}",
@@ -78,7 +74,7 @@ pub(crate) fn cmd_list(registry: &CommandRegistry, json: bool) {
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default();
-        table.add_row([s.name, risk, surfaces, s.description]);
+        table.add_row([s.name.as_str(), &risk, &surfaces, s.description.as_str()]);
     }
     println!("{table}");
 }
@@ -91,7 +87,7 @@ pub(crate) async fn cmd_call(
     args: &str,
     timeout: Option<String>,
 ) {
-    if !matches!(registry.schema(cmd), Some(s) if s.expose.cli) {
+    if registry.lookup(Surface::Cli, cmd).is_err() {
         fail(
             ErrorCode::NotFound,
             format!("unknown command: {cmd} (run `appctl list`)"),
@@ -106,12 +102,9 @@ pub(crate) async fn cmd_call(
     let timeout =
         timeout.map(|t| parse_timeout(&t).unwrap_or_else(|m| fail(ErrorCode::InvalidInput, m)));
 
-    let mut cx = Ctx::new(caps);
+    let cx = Ctx::new(caps);
     let started = Instant::now();
-    if let Some(t) = timeout {
-        cx = cx.with_deadline(started + t);
-    }
-    let fut = registry.call(cmd, args, &cx);
+    let fut = registry.call(Surface::Cli, cmd, args, &cx);
     let result = match timeout {
         Some(t) => tokio::time::timeout(t, fut)
             .await
