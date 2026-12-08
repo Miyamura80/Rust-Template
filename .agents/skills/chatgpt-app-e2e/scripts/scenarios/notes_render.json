@@ -1,0 +1,12 @@
+{
+	"prompt": "show my appctl notes",
+	"seed": "seed_notes.sh",
+	"plan": [{ "match": "note_list" }],
+	"app_uri": "ui://appctl/notes",
+	"expect": {
+		"tool_called": "note_list",
+		"round_trip": true,
+		"app_rendered": true,
+		"dom_contains": ["e2e-seed-note", "e2e-delete-target"]
+	}
+}

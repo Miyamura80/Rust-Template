@@ -289,3 +289,21 @@ bump-version: ## Bump version across all manifests (usage: make bump-version VER
 	@echo "  git commit -m '⚙️ bump version to $(VERSION)'"
 	@echo "  git tag v$(VERSION)"
 	@echo "  git push origin main --tags"
+
+
+########################################################
+# MCP App e2e in a real host (opt-in, NOT in make ci)
+########################################################
+
+### MCP App e2e
+APPS_E2E := .agents/skills/chatgpt-app-e2e/scripts
+.PHONY: test_apps_e2e
+test_apps_e2e: ## Drive the real ChatGPT desktop app against appctl serve's /mcp (one-time setup.sh + OPENROUTER_API_KEY; NOT in make ci)
+	@bash -c 'source $(APPS_E2E)/lib.sh && test -x "$$CHATGPT_BIN"' || { \
+		echo "$(YELLOW)⚠️  ChatGPT app not installed yet. Run once: bash $(APPS_E2E)/setup.sh$(RESET)"; \
+		echo "$(YELLOW)   (needs persistent.oaistatic.com + openrouter.ai reachable; ~500 MB)$(RESET)"; exit 1; }
+	@test -n "$$OPENROUTER_API_KEY" || { echo "$(RED)OPENROUTER_API_KEY is not set (the app's agent runs on OpenRouter)$(RESET)"; exit 1; }
+	@echo "$(YELLOW)🤖 Running ChatGPT-app MCP App e2e (real desktop host)...$(RESET)"
+	@bash $(APPS_E2E)/up.sh && bash $(APPS_E2E)/run_all.sh; rc=$$?; bash $(APPS_E2E)/down.sh >/dev/null; \
+		if [ $$rc -eq 0 ]; then echo "$(GREEN)✅ MCP App e2e passed.$(RESET)"; \
+		else echo "$(RED)❌ MCP App e2e failed (see $$HOME/chatgpt-e2e/test_*.out)$(RESET)"; fi; exit $$rc
