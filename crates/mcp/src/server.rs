@@ -4,7 +4,10 @@
 //! `expose().mcp` is true becomes a tool, so adding a command needs no MCP
 //! code (MCP-Template's "(MCP) Nothing - auto-registers" step).
 
-use crate::enhancers::{self, EnhancedTool, Enhancer, Recovery, APPS_EXTENSION, APP_MIME_TYPE};
+use crate::enhancers::{
+    self, Channel, EnhancedTool, Enhancer, Recovery, Round, APPS_EXTENSION, APP_MIME_TYPE,
+};
+use crate::mrtr::{self, Mrtr, BAD_STATE, DEFAULT_STATE_TTL};
 use crate::tools::{to_result, to_tool};
 use engine::{AppContext, CommandRegistry, CommandSchema, Ctx, Identity, Risk, Surface};
 use rmcp::model::{
@@ -17,9 +20,10 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Static server identity and behaviour, shared by every session.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct McpOptions {
     /// `serverInfo.name` (defaults to the binary name).
     pub name: String,
@@ -30,6 +34,30 @@ pub struct McpOptions {
     pub enhancers: bool,
     /// Let enhancers attach `ui://` apps (`mcp.disable_apps` turns them off).
     pub apps: bool,
+    /// HMAC key (32+ bytes) sealing the 2026-07-28 `requestState` used to
+    /// ask the user in rounds. `None` uses a random per-process key: a
+    /// pending question then dies with a restart and cannot be answered on
+    /// another replica. Set the same key on every replica to share them.
+    pub request_state_key: Option<Vec<u8>>,
+    /// How long the user has to answer a question asked in rounds.
+    pub request_state_ttl: Duration,
+}
+
+impl std::fmt::Debug for McpOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpOptions")
+            .field("name", &self.name)
+            .field("version", &self.version)
+            .field("instructions", &self.instructions)
+            .field("enhancers", &self.enhancers)
+            .field("apps", &self.apps)
+            .field(
+                "request_state_key",
+                &self.request_state_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("request_state_ttl", &self.request_state_ttl)
+            .finish()
+    }
 }
 
 impl Default for McpOptions {
@@ -40,6 +68,8 @@ impl Default for McpOptions {
             instructions: None,
             enhancers: true,
             apps: true,
+            request_state_key: None,
+            request_state_ttl: DEFAULT_STATE_TTL,
         }
     }
 }
@@ -50,15 +80,58 @@ pub struct McpServer {
     pub(crate) caps: Arc<AppContext>,
     pub(crate) registry: Arc<CommandRegistry>,
     pub(crate) options: Arc<McpOptions>,
+    /// `requestState` sealing and single-use bookkeeping, shared by sessions.
+    mrtr: Arc<Mrtr>,
 }
 
 impl McpServer {
     pub fn new(caps: Arc<AppContext>, registry: Arc<CommandRegistry>, options: McpOptions) -> Self {
+        let mrtr = Mrtr::new(
+            options.request_state_key.as_deref(),
+            options.request_state_ttl,
+        );
         Self {
             caps,
             registry,
             options: Arc::new(options),
+            mrtr: Arc::new(mrtr),
         }
+    }
+
+    /// How an enhanced call can ask the user. On 2026-07-28 that is rounds,
+    /// after verifying any echoed `requestState`; before it, in band where
+    /// there is a back-channel. A `requestState` that fails to verify is a
+    /// protocol error, whatever the client's capabilities.
+    fn channel(
+        &self,
+        context: &RequestContext<RoleServer>,
+        tool: &str,
+        args: &Value,
+        subject: &str,
+        request_state: Option<String>,
+        responses: Option<rmcp::model::InputResponses>,
+    ) -> Result<Channel, McpError> {
+        if !enhancers::uses_rounds(context) {
+            return Ok(enhancers::in_band_channel(context));
+        }
+        let binding = mrtr::binding(subject, tool, args);
+        let state = match request_state {
+            Some(sealed) => Some(
+                self.mrtr
+                    .open(&sealed, &binding)
+                    .map_err(|()| McpError::invalid_params(BAD_STATE, None))?,
+            ),
+            None => None,
+        };
+        if !enhancers::declares_form_elicitation(context) {
+            return Ok(Channel::None);
+        }
+        Ok(Channel::Rounds(Box::new(Round::new(
+            self.mrtr.clone(),
+            binding,
+            state,
+            responses,
+        ))))
     }
 
     /// The commands visible to this request. Over HTTP,
@@ -207,8 +280,25 @@ impl ServerHandler for McpServer {
         let Some(enhancer) = self.enhancer(name) else {
             return Ok(to_result(headless(args).await).into());
         };
-        let mut tool = EnhancedTool::new(self, schema, args.clone(), &cx, &context);
-        let result = match enhancer.run(&mut tool).await {
+        let channel = self.channel(
+            &context,
+            name,
+            &args,
+            cx.subject(),
+            request.request_state,
+            request.input_responses,
+        )?;
+        let mut tool = EnhancedTool::new(self, schema, args.clone(), &cx, channel);
+        let outcome = enhancer.run(&mut tool).await;
+        // A question without an answer ends this round, whatever the enhancer
+        // returned; the command has not run in it (`EnhancedTool::call`
+        // refuses while a question is pending).
+        match tool.input_required() {
+            Ok(Some(ask)) => return Ok(ask.into()),
+            Ok(None) => {}
+            Err(e) => return Ok(to_result(Err(e)).into()),
+        }
+        let result = match outcome {
             Ok(v) => Ok(v),
             Err(e) => match tool.recover(e) {
                 Recovery::Answer(r) => r,

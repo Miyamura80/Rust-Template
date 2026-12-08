@@ -3,8 +3,8 @@
 //! - `note_list` renders the Notes MCP App (`ui://appctl/notes`) when the host
 //!   can show apps; the iframe receives the same output as its first tool
 //!   result and calls `note_create` / `note_delete` back through the host.
-//! - `note_delete` asks the user to confirm when the client can elicit;
-//!   otherwise it runs headless (the `destructiveHint` annotation lets the
+//! - `note_delete` asks the user to confirm when the client can elicit (in
+//!   band on stdio, in `input_required` rounds on 2026-07-28); otherwise it runs headless (the `destructiveHint` annotation lets the
 //!   host gate it instead).
 
 use super::{AppResource, Elicited, EnhancedTool, Enhancer};

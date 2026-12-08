@@ -25,6 +25,11 @@
 //! result; a read-only command is re-run headless; a mutating command is
 //! never re-executed (see `McpServer::call_tool`).
 //!
+//! `tool.elicit()` works in band on stdio and, on 2026-07-28, in multi
+//! round-trip rounds on any transport (`crate::mrtr`): there `run` is called
+//! again on each retry, so ask the same questions in the same order, and ask
+//! before calling a mutating command.
+//!
 //! MCP Apps are `ui://` HTML resources registered with [`register_app!`];
 //! the enhancer that renders one names it in [`Enhancer::app_uri`], which
 //! puts `_meta.ui.resourceUri` on the tool definition.
@@ -32,7 +37,9 @@
 mod notes;
 mod tool;
 
-pub(crate) use tool::Recovery;
+pub(crate) use tool::{
+    declares_form_elicitation, in_band_channel, uses_rounds, Channel, Recovery, Round,
+};
 pub use tool::{Elicited, EnhancedTool};
 
 use async_trait::async_trait;

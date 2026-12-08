@@ -1,14 +1,33 @@
 //! [`EnhancedTool`]: what an enhancer gets. Runs the pure command, reports
 //! client capabilities, asks the user for input, and collects the extra MCP
 //! content (app reference, text blocks) for the result.
+//!
+//! Asking the user takes one of two routes, invisible to the enhancer:
+//!
+//! - **in band** (handshake-era session with a back-channel, i.e. stdio): an
+//!   `elicitation/create` request is sent and awaited mid-call;
+//! - **multi round-trip** (2026-07-28, any transport, see [`crate::mrtr`]):
+//!   the first unanswered `elicit` ends the round with an
+//!   `InputRequiredResult`, and the enhancer runs again on the client's retry
+//!   with the answer in hand.
 
+use crate::mrtr::{Mrtr, State, MAX_ROUNDS};
 use engine::{AppContext, CommandError, CommandRegistry, CommandSchema, Ctx, Identity, Surface};
-use rmcp::model::{ContentBlock, ProtocolVersion};
+use rmcp::model::{
+    ContentBlock, ElicitRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
+    ElicitationSchema, InputRequest, InputRequests, InputRequiredResult, InputResponses,
+    ProtocolVersion,
+};
 use rmcp::service::{ElicitationError, ElicitationSafe, Peer, RequestContext};
 use rmcp::RoleServer;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Marker error that ends an MRTR round. It never reaches the client: the
+/// server answers with the pending `InputRequiredResult` instead.
+const AWAITING_INPUT: &str = "waiting for the user's answer";
 
 /// The user's answer to [`EnhancedTool::elicit`].
 #[derive(Debug)]
@@ -36,6 +55,74 @@ pub(crate) enum Recovery {
     RerunHeadless,
 }
 
+/// How this call can reach the user.
+pub(crate) enum Channel {
+    /// The client cannot be asked (no capability, or no back-channel).
+    None,
+    /// `elicitation/create` over the session's back-channel.
+    InBand(Peer<RoleServer>),
+    /// 2026-07-28 `InputRequiredResult` rounds.
+    Rounds(Box<Round>),
+}
+
+/// One MRTR round: what the client has answered so far, and what this round
+/// still needs to ask.
+pub(crate) struct Round {
+    mrtr: Arc<Mrtr>,
+    binding: Vec<u8>,
+    flow: String,
+    /// Rounds already issued for this call (0 on the first request).
+    round: u32,
+    /// True when this request carried a verified `requestState`.
+    resumed: bool,
+    answers: BTreeMap<String, Value>,
+    /// Questions asked so far in this run of the enhancer.
+    asked: usize,
+    pending: Option<(String, InputRequest)>,
+}
+
+impl Round {
+    /// A first request (`state` is `None`), or a retry whose `requestState`
+    /// was already verified and opened.
+    pub(crate) fn new(
+        mrtr: Arc<Mrtr>,
+        binding: Vec<u8>,
+        state: Option<State>,
+        responses: Option<InputResponses>,
+    ) -> Self {
+        let resumed = state.is_some();
+        let State {
+            flow,
+            round,
+            mut answers,
+            pending,
+            ..
+        } = state.unwrap_or_default();
+        // Only answers to the questions this state asked count; anything else
+        // in `inputResponses` is ignored, and without a state nothing is
+        // pending, so answers cannot skip a question. A malformed answer is
+        // dropped, so the question is asked again.
+        let mut responses = responses.unwrap_or_default();
+        for key in pending {
+            if let Some(v) = responses.remove(&key) {
+                if serde_json::from_value::<ElicitResult>(v.clone()).is_ok() {
+                    answers.insert(key, v);
+                }
+            }
+        }
+        Self {
+            mrtr,
+            binding,
+            flow: if resumed { flow } else { engine::new_run_id() },
+            round,
+            resumed,
+            answers,
+            asked: 0,
+            pending: None,
+        }
+    }
+}
+
 pub struct EnhancedTool {
     pub schema: CommandSchema,
     /// The tool arguments as received (an object, or `Null` for none).
@@ -44,8 +131,7 @@ pub struct EnhancedTool {
     registry: Arc<CommandRegistry>,
     request_id: String,
     identity: Option<Identity>,
-    peer: Peer<RoleServer>,
-    can_elicit: bool,
+    channel: Channel,
     apps_enabled: bool,
     state: CallState,
     pub(crate) app_uri: Option<String>,
@@ -60,9 +146,8 @@ impl EnhancedTool {
         schema: &CommandSchema,
         input: Value,
         cx: &Ctx<'_>,
-        context: &RequestContext<RoleServer>,
+        channel: Channel,
     ) -> Self {
-        let over_http = context.extensions.get::<http::request::Parts>().is_some();
         Self {
             schema: schema.clone(),
             input,
@@ -70,8 +155,7 @@ impl EnhancedTool {
             registry: server.registry.clone(),
             request_id: cx.request_id.clone(),
             identity: cx.identity.clone(),
-            peer: context.peer.clone(),
-            can_elicit: client_can_elicit(context, over_http),
+            channel,
             apps_enabled: server.options.apps,
             state: CallState::NotCalled,
             app_uri: None,
@@ -81,7 +165,31 @@ impl EnhancedTool {
 
     /// Run the pure command with [`input`](Self::input). The result is kept
     /// so the crash fallback can answer with it instead of running it twice.
+    ///
+    /// In a multi round-trip call the command never runs in a round that
+    /// still has a question outstanding, and a mutating command resumed from
+    /// a `requestState` first claims that flow (single use), so a replayed
+    /// retry cannot run it a second time.
     pub async fn call(&mut self) -> Result<Value, CommandError> {
+        if let Channel::Rounds(r) = &self.channel {
+            if r.pending.is_some() {
+                return Err(CommandError::Internal(AWAITING_INPUT.into()));
+            }
+            if r.resumed && self.schema.mutating {
+                let subject = self
+                    .identity
+                    .as_ref()
+                    .map_or("anonymous", |i| i.subject.as_str());
+                let claimed = r
+                    .mrtr
+                    .consume(&self.caps, subject, &self.schema.name, &r.flow, &self.input)
+                    .await;
+                if let Err(e) = claimed {
+                    self.state = CallState::Failed;
+                    return Err(e);
+                }
+            }
+        }
         let cx = Ctx::new(&self.caps)
             .with_request_id(self.request_id.clone())
             .with_identity(self.identity.clone());
@@ -119,28 +227,101 @@ impl EnhancedTool {
         }
     }
 
-    /// True only when an in-band `elicitation/create` can complete: the
-    /// client declared elicitation, the protocol predates 2026-07-28 (which
-    /// removed server-to-client requests) and the transport has a
-    /// back-channel. The HTTP mount answers in JSON-response mode, so this is
-    /// stdio-only today. Never attempt-when-unknown.
+    /// True when [`elicit`](Self::elicit) can reach the user: the client
+    /// declared elicitation, and either the request is 2026-07-28 (answered
+    /// in rounds, on any transport) or it belongs to a handshake-era session
+    /// with a back-channel (stdio). A handshake-era session over HTTP
+    /// (JSON-response mode, no back-channel) cannot be asked. Never
+    /// attempt-when-unknown.
     pub fn can_elicit(&self) -> bool {
-        self.can_elicit
+        !matches!(self.channel, Channel::None)
     }
 
     /// Ask the user for a flat, primitive-only form (`T` needs
-    /// `rmcp::elicit_safe!(T)`). Check [`can_elicit`](Self::can_elicit) first.
-    pub async fn elicit<T>(&self, message: &str) -> Result<Elicited<T>, CommandError>
+    /// `rmcp::elicit_safe!(T)`). Check [`can_elicit`](Self::can_elicit)
+    /// first, and propagate this method's errors with `?`.
+    ///
+    /// In a multi round-trip call an unanswered question ends the round: the
+    /// returned error makes the server answer `input_required`, and the
+    /// enhancer runs again from the top on the client's retry, when the same
+    /// `elicit` call (by position) returns the answer. So an enhancer must
+    /// ask the same questions in the same order for the same input, and must
+    /// ask before it calls a mutating command: asking after one ran is
+    /// refused (the completed result is returned instead).
+    pub async fn elicit<T>(&mut self, message: &str) -> Result<Elicited<T>, CommandError>
     where
         T: ElicitationSafe + DeserializeOwned,
     {
-        match self.peer.elicit::<T>(message).await {
-            Ok(Some(v)) => Ok(Elicited::Accepted(v)),
-            Ok(None) | Err(ElicitationError::NoContent) => Ok(Elicited::Cancelled),
-            Err(ElicitationError::UserDeclined) => Ok(Elicited::Declined),
-            Err(ElicitationError::UserCancelled) => Ok(Elicited::Cancelled),
-            Err(e) => Err(CommandError::internal("elicitation", e)),
+        let ran_mutating = self.schema.mutating && matches!(self.state, CallState::Done(_));
+        match &mut self.channel {
+            Channel::None => Err(CommandError::Internal(
+                "this client cannot be asked for input".into(),
+            )),
+            Channel::InBand(peer) => match peer.elicit::<T>(message).await {
+                Ok(Some(v)) => Ok(Elicited::Accepted(v)),
+                Ok(None) | Err(ElicitationError::NoContent) => Ok(Elicited::Cancelled),
+                Err(ElicitationError::UserDeclined) => Ok(Elicited::Declined),
+                Err(ElicitationError::UserCancelled) => Ok(Elicited::Cancelled),
+                Err(e) => Err(CommandError::internal("elicitation", e)),
+            },
+            Channel::Rounds(r) => {
+                let key = format!("q{}", r.asked);
+                r.asked += 1;
+                if let Some(answer) = r.answers.get(&key) {
+                    match parse_answer::<T>(answer) {
+                        Some(e) => return Ok(e),
+                        // Accepted, but the content does not fit `T`: ask again.
+                        None => {
+                            r.answers.remove(&key);
+                        }
+                    }
+                }
+                if ran_mutating {
+                    return Err(CommandError::internal(
+                        "elicitation",
+                        "an enhancer asked for input after its mutating command ran",
+                    ));
+                }
+                if r.pending.is_none() {
+                    if r.round >= MAX_ROUNDS {
+                        return Err(CommandError::Conflict(
+                            "too many rounds of questions; call the tool again".into(),
+                        ));
+                    }
+                    let schema = ElicitationSchema::from_type::<T>()
+                        .map_err(|e| CommandError::internal("elicitation schema", e))?;
+                    let request = ElicitRequest::new(ElicitRequestParams::FormElicitationParams {
+                        meta: None,
+                        message: message.to_owned(),
+                        requested_schema: schema,
+                    });
+                    r.pending = Some((key, InputRequest::Elicitation(request)));
+                }
+                Err(CommandError::Internal(AWAITING_INPUT.into()))
+            }
         }
+    }
+
+    /// The `InputRequiredResult` that ends this round, if the enhancer asked
+    /// a question it had no answer for. Seals the answers so far and the new
+    /// question's key into the next `requestState`.
+    pub(crate) fn input_required(&mut self) -> Result<Option<InputRequiredResult>, CommandError> {
+        let Channel::Rounds(r) = &mut self.channel else {
+            return Ok(None);
+        };
+        let Some((key, request)) = r.pending.take() else {
+            return Ok(None);
+        };
+        let state = State {
+            v: 1,
+            flow: r.flow.clone(),
+            round: r.round + 1,
+            answers: std::mem::take(&mut r.answers),
+            pending: vec![key.clone()],
+        };
+        let sealed = r.mrtr.seal(&state, &r.binding)?;
+        let requests: InputRequests = [(key, request)].into_iter().collect();
+        Ok(Some(InputRequiredResult::new(Some(requests), Some(sealed))))
     }
 
     /// No standard capability says a host renders apps, so this is true
@@ -160,12 +341,53 @@ impl EnhancedTool {
     }
 }
 
-fn client_can_elicit(context: &RequestContext<RoleServer>, over_http: bool) -> bool {
+/// An `ElicitResult` JSON as the enhancer sees it; `None` when the accepted
+/// content does not parse as `T`.
+fn parse_answer<T: DeserializeOwned>(answer: &Value) -> Option<Elicited<T>> {
+    let r: ElicitResult = serde_json::from_value(answer.clone()).ok()?;
+    match r.action {
+        ElicitationAction::Accept => match r.content {
+            Some(c) => serde_json::from_value(c).ok().map(Elicited::Accepted),
+            None => Some(Elicited::Cancelled),
+        },
+        ElicitationAction::Decline => Some(Elicited::Declined),
+        // Cancel, and any action a later revision adds: not a yes.
+        _ => Some(Elicited::Cancelled),
+    }
+}
+
+/// True for a 2026-07-28 (or later) request, which must use rounds: that
+/// revision removed server-to-client requests.
+pub(crate) fn uses_rounds(context: &RequestContext<RoleServer>) -> bool {
+    context
+        .protocol_version()
+        .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28)
+}
+
+/// The client declared form elicitation (an empty `elicitation` object
+/// means form, for backward compatibility).
+pub(crate) fn declares_form_elicitation(context: &RequestContext<RoleServer>) -> bool {
+    context
+        .client_capabilities()
+        .and_then(|c| c.elicitation)
+        .is_some_and(|e| e.form.is_some() || e.url.is_none())
+}
+
+/// The handshake-era channel, unchanged: in band only when the client
+/// declared elicitation, the protocol predates 2026-07-28 and the transport
+/// has a back-channel. The HTTP mount answers in JSON-response mode, so this
+/// means stdio.
+pub(crate) fn in_band_channel(context: &RequestContext<RoleServer>) -> Channel {
     let declared = context
         .client_capabilities()
         .is_some_and(|c| c.elicitation.is_some());
     let legacy = context
         .protocol_version()
         .is_some_and(|v| v < ProtocolVersion::V_2026_07_28);
-    declared && legacy && !over_http
+    let over_http = context.extensions.get::<http::request::Parts>().is_some();
+    if declared && legacy && !over_http {
+        Channel::InBand(context.peer.clone())
+    } else {
+        Channel::None
+    }
 }

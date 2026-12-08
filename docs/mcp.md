@@ -48,13 +48,55 @@ hostname.
 An `Enhancer` (`crates/mcp/src/enhancers/`) wraps one tool on MCP only:
 
 - `tool.call()` runs the headless command once and caches the result.
-- `tool.elicit::<T>()` asks the user mid-call when `tool.can_elicit()`
-  (stdio and pre-2026-07-28 sessions only; never over HTTP).
+- `tool.elicit::<T>()` asks the user when `tool.can_elicit()`: the client
+  declared form elicitation, and the request is either 2026-07-28 (any
+  transport, see below) or part of a handshake-era session with a back-channel
+  (stdio). Handshake-era sessions over HTTP cannot be asked.
 - `tool.send_app(uri)` attaches a `ui://` MCP App when `tool.can_show_app()`.
 
 If an enhancer fails, the server falls back to the headless result. It never
 re-executes a mutating command: it reuses the cached result or returns the
 error.
+
+### Elicitation in rounds (2026-07-28)
+
+2026-07-28 removed server-to-client requests. Elicitation uses the
+[multi round-trip request](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
+pattern (SEP-2322) instead, which needs no back-channel, so it works on `/mcp`:
+
+```
+ client                                    server (crates/mcp/src/mrtr.rs)
+   | tools/call {args}                       |
+   |---------------------------------------->|  enhancer runs; elicit() has
+   |  {resultType: "input_required",         |  no answer -> round ends,
+   |   inputRequests: {q0: elicitation},     |  command not run
+   |   requestState: <sealed>}               |
+   |<----------------------------------------|
+   | tools/call {args,                       |
+   |   inputResponses:{q0: ElicitResult},    |  verify state, run the enhancer
+   |   requestState: <echoed>}               |  again; elicit() returns q0
+   |---------------------------------------->|
+   |  CallToolResult                         |
+   |<----------------------------------------|
+```
+
+- The enhancer runs again on every retry, and `elicit` answers by position, so
+  it must ask the same questions in the same order for the same input, and
+  ask before calling a mutating command (asking after one ran is refused).
+- `requestState` is HMAC-SHA256 sealed (rmcp's `RequestStateCodec`) with a
+  TTL (`McpOptions::request_state_ttl`, default 10 minutes) and bound to the
+  caller's identity, the tool and a digest of its arguments. Tampered, expired,
+  foreign or rebound state is a JSON-RPC `invalid_params` error. Answers count
+  only for the questions the state says are pending, so a client cannot skip
+  a question by sending answers up front.
+- The payload is signed, not encrypted: do not elicit secrets.
+- Single use: before a mutating command runs on a resumed call, the flow id is
+  claimed in the `idempotency_keys` table (in memory without a database). A
+  replayed final retry gets `CONFLICT` instead of a second execution.
+- `McpOptions::request_state_key` sets the HMAC key (32+ bytes). Unset, each
+  process uses a random key, so a pending question does not survive a restart
+  and cannot be answered on another replica. `appctl` does not configure it
+  yet.
 
 For a host that misbehaves, `mcp.disable_enhancers` serves every tool headless
 and `mcp.disable_apps` keeps enhancers but attaches no apps (env:
@@ -66,7 +108,8 @@ build_apps` rebuilds and `make test_apps` runs their tests.
 
 ## Not implemented yet
 
-- 2026-07-28 `InputRequiredResult` (elicitation without a back-channel), so
-  elicitation over HTTP is skipped.
+- `mcp.request_state_key` in app-config, so replicas can share the
+  `requestState` key.
+- Sampling and `roots/list` in rounds; only form elicitation is wired.
 - OAuth resource-server metadata; the template uses API keys.
 - `server.json` registry metadata, since nothing is published.
