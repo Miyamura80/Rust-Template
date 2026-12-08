@@ -1,0 +1,55 @@
+name: Docker Image
+
+# Build the deploy image (no push) whenever something that goes into it
+# changes, then boot it and check that it serves /healthz and enforces auth.
+on:
+  push:
+    branches: ["main"]
+    paths: &image_inputs
+      - Dockerfile
+      - .dockerignore
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - crates/**
+      - templates/**
+      - .github/workflows/docker.yaml
+  pull_request:
+    branches: ["main"]
+    paths: *image_inputs
+
+jobs:
+  build:
+    name: Build + smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Build image
+        run: docker build --tag appctl:ci .
+      - name: Run image
+        run: docker run --detach --name appctl --publish 8080:8080 appctl:ci
+      - name: Wait for /healthz
+        run: |
+          for _ in $(seq 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker logs appctl
+          exit 1
+      - name: Auth is enforced (APP__DEV_ENV=prod)
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/commands)
+          echo "GET /api/v1/commands without a key -> $code"
+          test "$code" = 401
+      - name: A created key can run a command
+        run: |
+          key=$(docker exec appctl appctl call api_key_create \
+            --args '{"user_id":"ci","scopes":["standard"]}' | jq -r .api_key)
+          curl -fsS -X POST -H "Authorization: Bearer $key" \
+            -H 'content-type: application/json' -d '{"name":"ci"}' \
+            http://127.0.0.1:8080/api/v1/commands/greet | tee /dev/stderr \
+            | jq -e '.message == "Hello, ci!"'
+      - name: Container logs
+        if: always()
+        run: docker logs appctl || true
