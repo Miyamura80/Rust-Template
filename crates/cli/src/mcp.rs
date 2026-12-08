@@ -20,6 +20,9 @@ pub fn options() -> (app_mcp::McpOptions, app_mcp::HttpOptions) {
         instructions: cfg.instructions,
         enhancers: !cfg.disable_enhancers,
         apps: !cfg.disable_apps,
+        // `requestState` key and TTL: defaults (random per-process key) until
+        // `mcp.request_state_key` exists in app-config.
+        ..app_mcp::McpOptions::default()
     };
     let http = app_mcp::HttpOptions {
         allowed_hosts: cfg.allowed_hosts,
