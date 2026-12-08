@@ -145,7 +145,10 @@ async fn serve(host: Option<String>, port: Option<u16>) {
     };
     let host = host.unwrap_or_else(|| cfg.server.host.clone());
     let port = port.unwrap_or(cfg.server.port);
-    let settings = http::ServeSettings::from_config(cfg);
+    let settings = http::ServeSettings::from_config(cfg).unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    });
     if let Err(e) = http::run_server(&host, port, state, &settings).await {
         eprintln!("error: {e:#}");
         std::process::exit(1);

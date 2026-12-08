@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 mod security;
-pub use security::RateLimitConfig;
+pub use security::{OAuthConfig, RateLimitConfig};
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct AppConfig {
@@ -38,6 +38,8 @@ pub struct AppConfig {
     pub auth: AuthConfig,
     #[serde(default)]
     pub rate_limit: RateLimitConfig,
+    #[serde(default)]
+    pub oauth: OAuthConfig,
     #[serde(default)]
     pub features: HashMap<String, bool>,
 
@@ -453,6 +455,8 @@ fn load_config() -> Result<AppConfig, ConfigError> {
 const LIST_ENV_KEYS: &[&str] = &[
     "mcp.allowed_hosts",
     "mcp.allowed_origins",
+    "oauth.authorization_servers",
+    "oauth.scopes_supported",
     "server.cors_allow_origins",
 ];
 

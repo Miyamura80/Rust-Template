@@ -171,6 +171,7 @@ fn test_frontend_config_sanitization() {
         },
         auth: AuthConfig::default(),
         rate_limit: RateLimitConfig::default(),
+        oauth: OAuthConfig::default(),
         features: HashMap::new(),
         openai_api_key: Some("secret-key".to_string()),
         anthropic_api_key: None,
@@ -259,4 +260,25 @@ fn rate_limit_defaults_and_env_overrides() {
         .production_warnings()
         .iter()
         .any(|w| w.contains("rate limiting")));
+}
+
+#[test]
+#[serial]
+fn oauth_is_off_by_default_and_env_configurable() {
+    let cfg = load_config().expect("Should load config");
+    assert!(!cfg.oauth.enabled);
+    assert!(cfg.oauth.allow_sk_keys);
+    assert_eq!(
+        cfg.oauth.scopes_supported,
+        vec!["services:read", "services:execute"]
+    );
+    let _on = EnvGuard::new("APP__OAUTH__ENABLED", "true");
+    let _iss = EnvGuard::new("APP__OAUTH__ISSUER", "https://auth.example.com");
+    let _aud = EnvGuard::new("APP__OAUTH__RESOURCE", "https://api.example.com/mcp");
+    let _scopes = EnvGuard::new("APP__OAUTH__SCOPES_SUPPORTED", "a:read, a:write");
+    let cfg = load_config().expect("Should load config");
+    assert!(cfg.oauth.enabled);
+    assert_eq!(cfg.oauth.issuer, "https://auth.example.com");
+    assert_eq!(cfg.oauth.resource, "https://api.example.com/mcp");
+    assert_eq!(cfg.oauth.scopes_supported, vec!["a:read", "a:write"]);
 }

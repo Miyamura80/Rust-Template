@@ -1,0 +1,134 @@
+---
+title: OAuth for MCP
+description: Run /mcp as an OAuth 2.1 resource server that accepts access tokens from your authorization server
+---
+
+## Overview
+
+By default `/mcp` accepts the same `sk_` API keys as the REST API. With
+`oauth.enabled: true` it also acts as an **OAuth 2.1 resource server**, as the
+MCP authorization spec (2025-11-25 and 2026-07-28) asks of a protected MCP
+server: MCP clients discover your authorization server, sign the user in
+there, and call `/mcp` with a bearer access token.
+
+The template is **never the authorization server**. Bring one that issues
+JWT access tokens and publishes a JWKS (Auth0, Okta, Entra ID, Keycloak,
+WorkOS, Cognito, and so on). For MCP clients it also needs PKCE, the RFC 8707
+`resource` parameter, and Client ID Metadata Documents or Dynamic Client
+Registration.
+
+`/api/v1` is unchanged: it accepts API keys only.
+
+## Configuration
+
+```yaml
+auth:
+  enabled: true            # OAuth mode needs auth on (serve refuses to start otherwise)
+oauth:
+  enabled: true
+  issuer: "https://auth.example.com"          # JWT iss must equal this exactly
+  resource: "https://api.example.com/mcp"     # canonical URI of /mcp; JWT aud must contain it
+  jwks_url: null            # null = discover jwks_uri from the issuer's metadata
+  authorization_servers: [] # advertised; empty = [issuer]
+  scopes_supported: ["services:read", "services:execute"]
+  scope_map: {}             # e.g. {"mcp:write": "services:execute"}
+  allow_sk_keys: true     # keep sk_ keys working on /mcp
+  jwks_cache_secs: 600
+  leeway_secs: 30
+```
+
+Every scalar has an `APP__OAUTH__*` env override (`APP__OAUTH__ENABLED=true`,
+`APP__OAUTH__ISSUER=...`, `APP__OAUTH__RESOURCE=...`); the two lists take a
+comma-separated value (`APP__OAUTH__SCOPES_SUPPORTED=a,b`). `scope_map` is
+YAML only. `issuer` and `resource` must be `https` URLs without a query or
+fragment (plain `http` is allowed for `localhost`). When OAuth is off, nothing
+on this page applies and behaviour is exactly as before.
+
+## Discovery: Protected Resource Metadata
+
+The server publishes an RFC 9728 metadata document. Its location is derived
+from `oauth.resource` by inserting the well-known segment before the path,
+and it is also served at the root, the fallback MCP clients probe next:
+
+| Path | Served when |
+|------|-------------|
+| `/.well-known/oauth-protected-resource/mcp` | `resource` has the path `/mcp` |
+| `/.well-known/oauth-protected-resource` | always |
+
+```json
+{
+  "resource": "https://api.example.com/mcp",
+  "authorization_servers": ["https://auth.example.com"],
+  "scopes_supported": ["services:read", "services:execute"],
+  "bearer_methods_supported": ["header"]
+}
+```
+
+Both routes are public and cacheable. If a proxy serves the app under a
+different path prefix than `resource` names, route the public well-known path
+to the one the app serves.
+
+## Challenges
+
+A request to `/mcp` without credentials gets `401` and a challenge that
+points at the metadata and names the scope a first token needs:
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp", scope="services:read"
+```
+
+An invalid, expired or foreign token gets the same `401` with
+`error="invalid_token"` and an `error_description`.
+
+## Token validation
+
+Each bearer value that does not start with `sk_` is validated as a JWT:
+
+- **Signature**: asymmetric algorithms only (RS*, PS*, ES256, ES384, EdDSA);
+  HMAC tokens are refused. The key is chosen by `kid` from the authorization
+  server's JWKS, cached for `jwks_cache_secs` and refetched early (at most
+  every 30 seconds) when a token names an unknown `kid`. If the JWKS cannot be
+  fetched at all, the request gets `503`.
+- **Claims**: `iss` equals `oauth.issuer`; `aud` contains `oauth.resource`
+  (tokens minted for another resource are refused, never passed through);
+  `exp` and `nbf` hold within `leeway_secs`; `sub` is present and becomes the
+  caller's identity. API-key `user_id`s and OAuth `sub`s share one namespace,
+  so an API key created for a user's `sub` sees the same data.
+- **Discovery**: with no `jwks_url`, the `jwks_uri` comes from the issuer's
+  RFC 8414 metadata (or OpenID configuration), whose `issuer` must match.
+
+## Scopes
+
+Scopes come from the `scope` claim (space separated) or `scp` (string or
+list). Each is mapped through `scope_map`; `services:read`,
+`services:execute` and `services:*` map to themselves, and anything else
+(including a bare `*`) is dropped. `services:execute` implies `services:read`.
+
+Before a JWT request reaches the MCP server, its scopes are checked against
+the request: a `tools/call` of a mutating tool needs `services:execute`;
+everything else needs `services:read`. A token without it gets a step-up
+challenge:
+
+```http
+HTTP/1.1 403 Forbidden
+WWW-Authenticate: Bearer error="insufficient_scope", scope="services:execute", resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp", error_description="this request needs the services:execute scope"
+```
+
+API keys on `/mcp` keep the existing behaviour: a missing scope is reported
+as a tool error inside the MCP result.
+
+## Rate limiting
+
+OAuth callers are rate limited like API-key callers, keyed by `sub`. See
+[API Reference](/docs/api#rate-limiting).
+
+## Testing locally
+
+The router tests mint an ES256 key pair, serve it as an in-memory JWKS and
+cover valid, wrong-audience, expired, foreign-key and under-scoped tokens,
+the metadata document and both challenges:
+
+```bash
+cargo test -p appctl oauth
+```

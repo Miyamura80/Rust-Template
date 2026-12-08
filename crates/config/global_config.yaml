@@ -50,6 +50,30 @@ rate_limit:
   trust_forwarded_for: false
 
 ########################################################
+# OAuth 2.1 resource server for /mcp (opt-in; the template is never the
+# authorization server). See docs/content/docs/oauth.mdx.
+########################################################
+oauth:
+  enabled: false
+  # The authorization server's issuer; JWT `iss` must equal it exactly.
+  issuer: ""
+  # Canonical URI of this MCP endpoint, e.g. https://api.example.com/mcp. JWT
+  # `aud` must contain it; metadata is served at
+  # /.well-known/oauth-protected-resource/mcp (and at the root).
+  resource: ""
+  # null = discover from the issuer's RFC 8414 / OpenID metadata.
+  jwks_url: null
+  # Advertised in the metadata document; empty = [issuer].
+  authorization_servers: []
+  scopes_supported: ["services:read", "services:execute"]
+  # Authorization-server scope -> services:read / services:execute.
+  scope_map: {}
+  # Keep accepting sk_ API keys on /mcp next to JWTs.
+  allow_sk_keys: true
+  jwks_cache_secs: 600
+  leeway_secs: 30
+
+########################################################
 # MCP (/mcp on appctl serve, and appctl mcp over stdio)
 ########################################################
 mcp:

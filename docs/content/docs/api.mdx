@@ -15,6 +15,9 @@ MCP at `/mcp`. Commands are derived from the engine registry, so the
 | `GET` | `/api/v1/config` | no | Sanitized frontend config (never secrets) |
 | `GET` | `/api/v1/commands` | yes | Commands with input/output JSON Schemas |
 | `POST` | `/api/v1/commands/{name}` | yes | Run a command: body = input, response = output |
+| `POST`, `GET`, `DELETE` | `/mcp` | yes | MCP streamable HTTP; API key, or an OAuth access token when `oauth.enabled` |
+| `GET` | `/.well-known/oauth-protected-resource/mcp` | no | RFC 9728 metadata (only when `oauth.enabled`; see [OAuth for MCP](/docs/oauth)) |
+| `GET` | `/.well-known/oauth-protected-resource` | no | Same document at the root fallback (only when `oauth.enabled`) |
 
 ## Authentication
 
@@ -33,6 +36,10 @@ stored as SHA-256 hashes. Scopes:
 
 A missing or unknown key returns `401` with `WWW-Authenticate: Bearer`; a key
 without the needed scope returns `403`.
+
+With `oauth.enabled`, `/mcp` also accepts JWT access tokens from your
+authorization server, and its `401`/`403` challenges carry `resource_metadata`
+and `scope` (see [OAuth for MCP](/docs/oauth)). `/api/v1` stays on API keys.
 
 ## Rate limiting
 

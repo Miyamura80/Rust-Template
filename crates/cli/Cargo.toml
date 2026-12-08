@@ -17,7 +17,7 @@ default = ["cli", "http-api", "mcp"]
 # CLI subcommands (list / call).
 cli = []
 # The axum HTTP API (`appctl serve`) and its tower middleware stack.
-http-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:sqlx"]
+http-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:sqlx", "dep:jsonwebtoken", "dep:reqwest", "dep:rustls"]
 # The MCP transport: `appctl mcp` (stdio), plus `/mcp` on `appctl serve` when
 # `http-api` is also on.
 mcp = ["dep:app-mcp"]
@@ -38,6 +38,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v4"] }
 sqlx = { version = "0.9", default-features = false, optional = true }
+# OAuth resource-server mode: JWT verification (pure-Rust RustCrypto backend)
+# and JWKS / authorization-server metadata fetches (rustls, ring provider).
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2", "charset", "system-proxy"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"], optional = true }
 dialoguer = "0.12.0"
 walkdir = "2"
 toml_edit = "0.22"
@@ -46,3 +51,7 @@ anyhow = "1"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# Test-only: mint an ES256 key pair and an in-test JWKS (no network).
+ring = "0.17"
+base64 = "0.22"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
