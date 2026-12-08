@@ -30,9 +30,9 @@ pub const SENTINEL_ORG: &str = "Miyamura80";
 /// [`Surface`] set plus the optional extras.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
-    /// CLI diagnostics only; no HTTP server, no frontend.
+    /// CLI only; no HTTP or MCP server, no frontend.
     CliOnly,
-    /// HTTP API only; no interactive CLI diagnostics.
+    /// HTTP API and MCP only; no `list`/`call` CLI.
     ServerOnly,
     /// Both the CLI and the HTTP API (the template default).
     CliServer,

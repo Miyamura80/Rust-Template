@@ -92,9 +92,7 @@ fn cors_layer(origins: &[String]) -> CorsLayer {
 pub fn build_app(state: AppState, settings: &ServeSettings) -> Router {
     let api = Router::new()
         .route("/commands", get(list_commands))
-        .route("/commands/:name", post(run_command))
-        .route("/probe/:target", post(run_probe))
-        .route("/doctor", get(doctor))
+        .route("/commands/{name}", post(run_command))
         .route("/config", get(get_config));
 
     Router::new()
@@ -212,10 +210,10 @@ async fn run_command(
     };
 
     // Honor an inbound run/trace id if provided, else mint a fresh one.
-    let cx = match incoming_run_id(&headers) {
-        Some(id) => Ctx::with_request_id(&st.caps, id),
-        None => Ctx::new(&st.caps),
-    };
+    let mut cx = Ctx::new(&st.caps);
+    if let Some(id) = incoming_run_id(&headers) {
+        cx = cx.with_request_id(id);
+    }
     let run_id = cx.request_id.clone();
 
     match st.registry.call(&name, args, &cx).await {
@@ -229,17 +227,6 @@ async fn run_command(
             problem(status_for(&e), code, e.to_string(), Some(&run_id))
         }
     }
-}
-
-/// Run a capability probe. Returns the diagnostic `CommandResult` envelope.
-async fn run_probe(State(st): State<AppState>, Path(target): Path<String>) -> impl IntoResponse {
-    let result = engine::probes::run_probe(&target, &st.caps).await;
-    Json(result)
-}
-
-/// Environment report (diagnostic envelope).
-async fn doctor() -> impl IntoResponse {
-    Json(engine::doctor::run_doctor())
 }
 
 /// Sanitized configuration for the frontend. Security boundary: `FrontendConfig`
@@ -270,16 +257,16 @@ fn insert_run_id(headers: &mut HeaderMap, run_id: &str) {
 fn status_for(err: &CommandError) -> StatusCode {
     match err.error_code() {
         ErrorCode::InvalidInput => StatusCode::BAD_REQUEST,
+        ErrorCode::NotFound => StatusCode::NOT_FOUND,
+        ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
         ErrorCode::PermissionDenied => StatusCode::FORBIDDEN,
+        ErrorCode::Conflict => StatusCode::CONFLICT,
+        ErrorCode::Unsupported => StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorCode::DependencyMissing => StatusCode::SERVICE_UNAVAILABLE,
         ErrorCode::NetworkError => StatusCode::BAD_GATEWAY,
         ErrorCode::Timeout => StatusCode::GATEWAY_TIMEOUT,
-        ErrorCode::Unsupported => StatusCode::UNPROCESSABLE_ENTITY,
         ErrorCode::Unimplemented => StatusCode::NOT_IMPLEMENTED,
-        ErrorCode::IoError
-        | ErrorCode::DependencyMissing
-        | ErrorCode::ExternalInterference
-        | ErrorCode::UserSkipped
-        | ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
+        ErrorCode::IoError | ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -420,10 +407,10 @@ mod tests {
 
     #[tokio::test]
     async fn cli_only_command_is_not_exposed_over_http() {
-        // read_file / write_file / list_dir / http_request are `Expose::cli_only()`
-        // (arbitrary file access + SSRF). The HTTP surface must 404 them - not
-        // dispatch, and not leak that they exist - same as an unknown command.
-        for name in ["read_file", "write_file", "list_dir", "http_request"] {
+        // config_set is `Expose::cli_only()` (it rewrites server settings). The
+        // HTTP surface must 404 it - not dispatch, and not leak that it exists -
+        // same as an unknown command.
+        for name in ["config_set"] {
             let resp = test_app()
                 .oneshot(post(&format!("/api/v1/commands/{name}"), "{}"))
                 .await
@@ -434,8 +421,6 @@ mod tests {
 
     #[test]
     fn status_for_maps_command_error_codes() {
-        // The 422 mapping was previously exercised via http_request over HTTP;
-        // now that it's CLI-only, cover the error→status contract directly.
         assert_eq!(
             status_for(&CommandError::InvalidInput("x".into())),
             StatusCode::BAD_REQUEST
@@ -476,13 +461,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probe_filesystem_ok() {
+    async fn greet_validation_error_maps_to_400() {
         let resp = test_app()
-            .oneshot(post("/api/v1/probe/filesystem", ""))
+            .oneshot(post("/api/v1/commands/greet", r#"{"name":" "}"#))
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        // Probes return the diagnostic envelope.
-        assert_eq!(body_json(resp).await["status"], "pass");
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(resp).await["error"]["code"], "INVALID_INPUT");
     }
 }

@@ -14,7 +14,7 @@ path = "src/main.rs"
 # by dropping its feature from this `default` list (via toml_edit), so a
 # `cli-only` or `server-only` project compiles without the code it doesn't use.
 default = ["cli", "http-api"]
-# CLI diagnostic subcommands (doctor / call / probe / run-scenario).
+# CLI subcommands (list / call).
 cli = []
 # The axum HTTP API (`appctl serve`) and its tower middleware stack. `app-config`
 # is only read by the HTTP server, so a `cli-only` prune drops it too.
@@ -29,7 +29,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net", "io-util", "signal"] }
-axum = { version = "0.7", optional = true }
+axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "request-id"], optional = true }
 tracing = "0.1"

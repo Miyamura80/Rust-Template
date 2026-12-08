@@ -265,6 +265,40 @@ pub fn reset_config() {
     *write = None;
 }
 
+/// Re-read every config layer and swap the cached config. Call after writing
+/// the local override file (the `config_set` command does). The previous
+/// config stays leaked, so `&'static` references held elsewhere stay valid;
+/// reloads are rare operator actions, so the leak is bounded in practice.
+pub fn reload_config() -> Result<&'static AppConfig, ConfigError> {
+    let app_config = load_config()?;
+    let frontend_config = FrontendConfig::from(&app_config);
+    let storage = ConfigStorage {
+        app: Box::leak(Box::new(app_config)),
+        frontend: Box::leak(Box::new(frontend_config)),
+    };
+    *CONFIG_STORAGE.write().unwrap() = Some(storage);
+    Ok(storage.app)
+}
+
+/// The primary config file: `APP_CONFIG_PATH`, else `global_config.yaml` next
+/// to this crate.
+pub fn config_path() -> std::path::PathBuf {
+    std::env::var("APP_CONFIG_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| config_base_dir().join("global_config.yaml"))
+}
+
+/// The git-ignored local override layer (`.global_config.yaml` next to
+/// [`config_path`]). `config_set` writes here; it beats the YAML layers but
+/// loses to `APP__` env vars.
+pub fn local_override_path() -> std::path::PathBuf {
+    config_path()
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".global_config.yaml")
+}
+
 /// Directory config files resolve against: this crate's dir
 /// (`CARGO_MANIFEST_DIR`) for `cargo run`/`test`; a deployed binary should set
 /// `APP_CONFIG_PATH` instead (sibling overrides resolve next to that file).
@@ -275,9 +309,7 @@ fn config_base_dir() -> std::path::PathBuf {
 fn load_config() -> Result<AppConfig, ConfigError> {
     // `APP_CONFIG_PATH` (full path to the primary YAML) overrides the default
     // location; production/local overrides are resolved next to it.
-    let config_path = std::env::var("APP_CONFIG_PATH")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| config_base_dir().join("global_config.yaml"));
+    let config_path = config_path();
 
     let config_dir = config_path
         .parent()

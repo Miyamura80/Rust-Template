@@ -79,8 +79,8 @@ pub fn confirm_apply() -> Result<bool> {
 
 fn profile_label(p: Profile) -> String {
     match p {
-        Profile::CliOnly => "cli-only     - CLI diagnostics, no server".to_string(),
-        Profile::ServerOnly => "server-only  - HTTP API, no CLI diagnostics".to_string(),
+        Profile::CliOnly => "cli-only     - CLI only, no server".to_string(),
+        Profile::ServerOnly => "server-only  - HTTP API + MCP, no list/call CLI".to_string(),
         Profile::CliServer => "cli+server   - both (template default)".to_string(),
     }
 }
