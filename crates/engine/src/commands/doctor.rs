@@ -6,6 +6,7 @@
 
 use crate::commands::{Command, CommandError};
 use crate::context::Ctx;
+use crate::llm::Provider;
 use crate::register_command;
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -64,43 +65,28 @@ fn check_config() -> Check {
     }
 }
 
-/// The provider prefix of a LiteLLM-style model id (`gemini/...` -> `gemini`).
-fn provider_of(model: &str) -> &str {
-    model.split('/').next().unwrap_or(model)
-}
-
 fn check_llm_key() -> Check {
     let Ok(cfg) = app_config::try_get_config() else {
         return Check::new("llm_api_key", CheckStatus::Fail, "config not loaded");
     };
     let model = &cfg.default_llm.default_model;
-    let provider = provider_of(model);
-    let key = match provider {
-        "openai" => cfg.openai_api_key(),
-        "anthropic" => cfg.anthropic_api_key(),
-        "gemini" => cfg.gemini_api_key(),
-        "groq" => cfg.groq_api_key(),
-        "perplexity" => cfg.perplexity_api_key(),
-        _ => {
-            return Check::new(
-                "llm_api_key",
-                CheckStatus::Warn,
-                format!("unknown provider {provider:?} for default model {model}"),
-            )
-        }
+    let provider = match Provider::parse(model) {
+        Ok((p, _)) => p,
+        Err(e) => return Check::new("llm_api_key", CheckStatus::Warn, e.to_string()),
     };
-    match key {
-        Some(k) if !k.is_empty() => Check::new(
+    match provider.key(cfg) {
+        Some(_) => Check::new(
             "llm_api_key",
             CheckStatus::Pass,
-            format!("{provider} key set for {model}"),
+            format!("{} key set for {model}", provider.name()),
         ),
-        _ => Check::new(
+        None => Check::new(
             "llm_api_key",
             CheckStatus::Warn,
             format!(
-                "no {provider} key; set APP__{}_API_KEY to use {model}",
-                provider.to_ascii_uppercase()
+                "no {} key; set {} to use {model}",
+                provider.name(),
+                provider.key_env()
             ),
         ),
     }
@@ -202,12 +188,6 @@ register_command!(Doctor);
 mod tests {
     use super::*;
     use crate::context::AppContext;
-
-    #[test]
-    fn provider_prefix() {
-        assert_eq!(provider_of("gemini/gemini-3-flash"), "gemini");
-        assert_eq!(provider_of("gpt-4o"), "gpt-4o");
-    }
 
     #[tokio::test]
     async fn doctor_reports_config_check() {

@@ -13,8 +13,10 @@
 
 use crate::db::{Db, DbError};
 use crate::error::CommandError;
+use crate::llm::{LlmClient, LlmOps};
 use crate::types::new_run_id;
 use serde::Serialize;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Shared capabilities. [`AppContext::default`] has none (no database), which
@@ -23,13 +25,14 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct AppContext {
     db: Option<Db>,
+    llm: Option<Arc<dyn LlmOps>>,
 }
 
 impl AppContext {
     /// Connect everything `cfg` configures. Fails only when a configured
     /// dependency is unreachable; an unset one is simply absent.
     pub async fn from_config(cfg: &app_config::AppConfig) -> Result<Self, DbError> {
-        let mut caps = Self::default();
+        let mut caps = Self::default().with_llm(Arc::new(LlmClient::from_config(cfg)));
         if let Some(url) = cfg.database.url() {
             caps.db = Some(Db::connect(url, cfg.database.max_connections).await?);
         }
@@ -43,6 +46,16 @@ impl AppContext {
 
     pub fn db(&self) -> Option<&Db> {
         self.db.as_ref()
+    }
+
+    /// Inject an LLM (the real [`LlmClient`] or a `FakeLlm`).
+    pub fn with_llm(mut self, llm: Arc<dyn LlmOps>) -> Self {
+        self.llm = Some(llm);
+        self
+    }
+
+    pub fn llm(&self) -> Option<&dyn LlmOps> {
+        self.llm.as_deref()
     }
 }
 
@@ -107,5 +120,13 @@ impl<'a> Ctx<'a> {
                 "no database is configured; set database.url (APP__DATABASE__URL)".into(),
             )
         })
+    }
+
+    /// The LLM capability, or `DependencyMissing` when none is wired (a
+    /// bare `AppContext::default()`).
+    pub fn llm(&self) -> Result<&dyn LlmOps, CommandError> {
+        self.caps
+            .llm()
+            .ok_or_else(|| CommandError::DependencyMissing("no LLM client is configured".into()))
     }
 }

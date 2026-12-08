@@ -52,6 +52,7 @@ default_llm:
   default_model: gemini/gemini-3-flash-preview
   fallback_model: gemini/gemini-2.5-flash-preview
   default_temperature: 0.5
+  # Capped at 16000 per call (non-streaming requests stay under HTTP timeouts).
   default_max_tokens: 100000
 
 llm_config:
