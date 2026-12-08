@@ -19,6 +19,9 @@ appctl mcp              # MCP over stdio (legacy/dev)
 make new name=fetch_url # Scaffold a new engine command
 make gen_tool_docs      # Regenerate docs/content/docs/tools.mdx after adding a command
 make test_apps          # MCP App frontends (crates/mcp/apps/*); make build_apps rebuilds dist
+make test_fast          # Test tiers via nextest (.config/nextest.toml): test_slow, test_nondeterministic, test_flaky
+make test_postgres      # Rust tests on Postgres (TEST_DATABASE_URL=postgres://...)
+make test_apps_e2e      # Opt-in: real ChatGPT app vs /mcp (see chatgpt-app-e2e skill); not in make ci
 make init PROFILE=... DRY_RUN=1  # Onboard the template into a real project
 ```
 
@@ -50,17 +53,24 @@ Layering (top calls down, never the reverse; `make import_lint` enforces engine 
    upstream error text in it (use `CommandError::internal`, which logs it).
 
 Mutating commands get REST `Idempotency-Key` enforcement (required; same key +
-same body replays, different body -> 422; `crates/cli/src/http/idempotency.rs:31`).
-Auth (`crates/cli/src/http/auth.rs:35`) is on unless `dev_env: dev`: `sk_` keys,
+same body replays, different body -> 422; `crates/cli/src/http/idempotency.rs:33`).
+Auth (`crates/cli/src/http/auth.rs:47`) is on unless `dev_env: dev`: `sk_` keys,
 SHA-256 stored, scopes `services:read` (non-mutating) / `services:execute`.
+`/mcp` can also take OAuth 2.1 bearer JWTs from an external authorization server
+(opt-in `oauth.enabled`; `require_mcp_auth`, `auth.rs:89`; JWKS in `http/oauth/`).
+Both surfaces are rate limited per subject after auth (`http/rate_limit.rs`, 429 +
+`Retry-After`; per process, not shared across replicas).
 
 ### MCP: headless vs enhanced
 
 Tools are headless by default (registry output -> `structuredContent`). An
-`Enhancer` (`crates/mcp/src/enhancers/mod.rs:51`) wraps one tool on MCP only:
+`Enhancer` (`crates/mcp/src/enhancers/mod.rs:58`) wraps one tool on MCP only:
 elicit, attach a `ui://` app, add content. Crash fallback never re-executes a
-mutating command (`EnhancedTool::recover`, `crates/mcp/src/enhancers/tool.rs:103`). `can_elicit()` is false on
-HTTP (JSON-response mode has no back-channel) and on 2026-07-28. Apps live in
+mutating command (`EnhancedTool::recover`, `crates/mcp/src/enhancers/tool.rs:211`). `can_elicit()` is true on
+2026-07-28 (`input_required` rounds on any transport; sealed `requestState`,
+`crates/mcp/src/mrtr.rs`; set `mcp.request_state_key` so replicas agree) and on
+stdio handshake sessions; false for handshake sessions over HTTP. Enhancers re-run
+from the top each round, so ask the same questions in the same order. Apps live in
 `crates/mcp/apps/<name>/` (bun, never npm); `dist/mcp-app.html` is committed and
 embedded with `include_str!`.
 

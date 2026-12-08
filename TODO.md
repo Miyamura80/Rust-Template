@@ -5,16 +5,23 @@
 - [x] Rename `src-tauri/src/config.rs` to `global_config.rs`.
 - [x] Automate Knip: Run `.github/workflows/knip.yml` (create if needed) on PR and push.
 - [x] Automate Link Check: Run `.github/workflows/link_check.yml` (create if needed) weekly.
-- [ ] Test Organization: Separate flaky, fast, and nondeterministic tests in the Rust test suite.
+- [x] Test Organization: Separate flaky, fast, and nondeterministic tests in the Rust test suite.
 
 ## Technical Debt / Cleanup
 
 
 ## Server template
 
-- [ ] 2026-07-28 `InputRequiredResult` so MCP elicitation works over HTTP
-- [ ] OAuth 2.1 resource-server mode for `/mcp` (protected-resource metadata)
+- [x] 2026-07-28 `InputRequiredResult` so MCP elicitation works over HTTP
+- [x] OAuth 2.1 resource-server mode for `/mcp` (protected-resource metadata)
 - [ ] `server.json` + registry publish once a package is released
-- [ ] Rate limiting per API key
+- [x] Rate limiting per API key
 - [ ] Billing / usage metering (MCP-Template parity)
 - [ ] Shell completions (`appctl completions bash/zsh/fish`)
+- [ ] Shared rate-limit buckets across replicas (e.g. Redis)
+- [ ] Optional JWT acceptance on `/api/v1`, with its own audience
+- [ ] Live OAuth conformance run against a real authorization server
+- [ ] Run a real 2026-07-28 client (MCPJam, rmcp client) through `input_required` rounds
+- [ ] Sampling and `roots/list` in MRTR rounds (only form elicitation today)
+- [ ] Install cargo-nextest in CI and run the `fast` tier there
+- [ ] Notes app: responsive layout so Add/Delete fit a narrow host column

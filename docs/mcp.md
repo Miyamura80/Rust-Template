@@ -39,7 +39,13 @@ hostname.
 - `Risk::Read` maps to `readOnlyHint`; `Risk::Dangerous` maps to
   `destructiveHint`, and `/mcp?dangerous_tools=false` hides those tools.
 - Auth: with auth on, `/mcp` needs `Authorization: Bearer sk_...`. The key's
-  identity and scopes reach the command exactly as on REST.
+  identity and scopes reach the command exactly as on REST. With
+  `oauth.enabled`, `/mcp` also accepts OAuth 2.1 bearer JWTs from an external
+  authorization server: RFC 9728 metadata is at
+  `/.well-known/oauth-protected-resource/mcp` (and the root), a 401 carries
+  `resource_metadata` and `scope`, and an under-scoped JWT gets 403
+  `insufficient_scope`. See `docs/content/docs/oauth.mdx`.
+- Rate limits: `/mcp` is limited per subject (429 + `Retry-After`).
 - The generated reference is `docs/content/docs/tools.mdx`
   (`make gen_tool_docs`; `make tool_surface_docs_check` fails on drift).
 
@@ -108,8 +114,5 @@ build_apps` rebuilds and `make test_apps` runs their tests.
 
 ## Not implemented yet
 
-- `mcp.request_state_key` in app-config, so replicas can share the
-  `requestState` key.
 - Sampling and `roots/list` in rounds; only form elicitation is wired.
-- OAuth resource-server metadata; the template uses API keys.
 - `server.json` registry metadata, since nothing is published.

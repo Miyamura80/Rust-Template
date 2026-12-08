@@ -227,6 +227,7 @@ fn test_logging_verbose_default_is_false() {
 }
 
 #[test]
+#[serial]
 fn auth_defaults_on_outside_dev() {
     let mut cfg = load_config().expect("Should load config");
     cfg.auth.enabled = None;
