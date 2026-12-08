@@ -1,0 +1,36 @@
+# Test tiers for cargo-nextest, mirroring MCP-Template's pytest markers:
+#
+#   make test_fast              --profile fast              not slow, not nondeterministic
+#   make test_slow              --profile slow              slow only
+#   make test_nondeterministic  --profile nondeterministic  nondeterministic only
+#   make test_flaky             --profile fast, repeated    flakiness detection
+#
+# `make test` (plain `cargo test --workspace`, doctests included) still runs
+# everything and is what `make ci` and CI use.
+#
+# How a test lands in a tier, without editing anyone else's test file:
+#   - by name: its fn, or any module on its path, starts with `slow_` or
+#     `nondeterministic_` (e.g. `mod slow_pg { .. }`, `fn nondeterministic_llm_smoke`);
+#   - by listing it here: add `| test(=module::path::name)` or
+#     `| binary(<integration-test file stem>)` to that tier's expression.
+# The tier expressions appear in more than one profile: keep the copies identical.
+
+[profile.default]
+# Report anything over 30s as slow; candidates for the slow tier.
+slow-timeout = { period = "30s" }
+
+[profile.fast]
+default-filter = """
+not (
+    test(/(^|::)slow_/)
+  | test(/(^|::)nondeterministic_/)
+)
+"""
+
+[profile.slow]
+default-filter = "test(/(^|::)slow_/)"
+fail-fast = false
+
+[profile.nondeterministic]
+default-filter = "test(/(^|::)nondeterministic_/)"
+fail-fast = false
