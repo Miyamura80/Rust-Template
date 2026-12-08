@@ -1,79 +1,46 @@
-# engine – Shared Backend Logic
+# engine: shared backend logic
 
-The transport-agnostic service core of the Rust server template - all real
-backend logic. Driven by `appctl` (`crates/cli`) over the CLI and the HTTP API,
-and (later) MCP; the same registry serves every transport.
+The transport-agnostic core of the template. Every command lives here as a typed
+async `Command`; `appctl` (CLI + HTTP) and `app-mcp` (MCP) only translate
+requests into `CommandRegistry::call` and results back out.
 
-## Design Principles
+## Design rules
 
-- **No transport dependency** – the engine never imports CLI, axum, or HTTP
-  types, so it can run in any Rust context (CLI, HTTP API, tests, etc.).
-- **Trait-based OS access** – filesystem and network operations are behind
-  traits (`FilesystemOps`, `NetworkOps`). Callers inject the implementation they
-  need (real platform vs. headless stubs).
-- **Structured results** – every operation returns a `CommandResult` with a
-  stable JSON schema including `run_id`, `status`, `error`, `timing_ms`, and
-  `env_summary`.
-- **No panics on missing capabilities** – headless environments get `SKIP` or
-  `UNSUPPORTED` error codes instead of crashes.
+- **No transport dependency.** The engine never imports clap, axum or rmcp
+  (`make import_lint` enforces it).
+- **One contract per command.** `Input` / `Output` derive `JsonSchema`; the same
+  schemas become the CLI args, the REST body and the MCP `inputSchema` /
+  `outputSchema`.
+- **Policy on the command, not the transport.** `mutating()`, `risk()`,
+  `expose()` and the required auth scope are declared once and enforced by the
+  registry or read by each transport.
+- **Errors are user-facing.** `CommandError` text reaches people and models;
+  upstream details go through `CommandError::internal`, which logs them.
 
 ## Modules
 
 | Module | Purpose |
 |--------|---------|
-| `types` | Output contract: `CommandResult`, `Status`, `ErrorCode`, `EnvSummary`, scenario types |
-| `traits` | OS capability traits: `FilesystemOps`, `NetworkOps` |
-| `platform` | Real implementations: `StdFilesystem`, `ReqwestNetwork` |
-| `context` | `AppContext` – holds trait objects and config; constructors for platform/headless |
-| `commands` | `CommandRegistry` with built-in commands: `ping`, `read_file`, `write_file`, … |
-| `probes` | Capability probes: `filesystem`, `network` |
-| `doctor` | Environment diagnostics (OS, kernel, headless detection, proxy vars) |
-| `scenario` | YAML scenario parser and async runner |
+| `commands` | `Command` trait, `CommandRegistry`, built-in commands (`notes`, `ask`, `api_keys`, `doctor`, `config`, `ping`, `greet`) |
+| `context` | `AppContext` (shared DB + LLM) and per-call `Ctx` (`request_id`, `identity`, `db()`, `llm()`) |
+| `db` | sqlx `Any` pool: SQLite or Postgres chosen by URL; portable migrations |
+| `auth` | API keys (`sk_`, SHA-256 at rest) and scopes |
+| `idempotency` | Storage behind the REST `Idempotency-Key` contract |
+| `llm` | `LlmOps`, `LlmClient` (`provider/model`, retries, fallback model), `FakeLlm` |
+| `error`, `types` | `CommandError`, `ErrorCode` |
 
 ## Usage
 
 ```rust
 use engine::{AppContext, CommandRegistry, Ctx};
 
-// Shared capabilities built once; a lightweight Ctx is built per invocation.
-let caps = AppContext::default();
+let caps = AppContext::default().with_db(engine::db::Db::in_memory().await?);
 let registry = CommandRegistry::new();
-let cx = Ctx::new(&caps);
-
-// `execute` returns the diagnostic CommandResult envelope (used by the CLI);
-// `call` returns the bare typed Output (used by the HTTP API).
-let result = registry.execute("ping", serde_json::json!({}), &cx).await;
-assert_eq!(result.status, engine::Status::Pass);
-
-// Run a probe
-let probe_result = engine::probes::run_probe("filesystem", &caps).await;
+let out = registry.call("ping", serde_json::json!({}), &Ctx::new(&caps)).await?;
 ```
 
-## Adding Commands
+## Adding commands
 
-Commands implement the typed, async `Command` trait and **self-register at link
-time** via `register_command!` - there is no hand-maintained registration list.
-The fastest path is `appctl new <name>` (or `make new name=<name>`); see the
-`update-backend` skill for the full pattern.
-
-```rust
-register_command!(MyCommand); // at the bottom of commands/my_command.rs
-```
-
-## OS Traits
-
-Implement custom capability providers by implementing the traits:
-
-```rust
-use engine::traits::{FilesystemOps, CapResult, CapError, DirEntry};
-use std::path::{Path, PathBuf};
-
-struct ReadOnlyFs;
-
-impl FilesystemOps for ReadOnlyFs {
-    fn write_file(&self, _path: &Path, _data: &[u8]) -> CapResult<()> {
-        Err(CapError::PermissionDenied("read-only filesystem".into()))
-    }
-    // ...implement the remaining FilesystemOps methods...
-}
-```
+Commands self-register at link time with `register_command!`; there is no
+hand-maintained list. Start with `make new name=<cmd>` and follow the
+`update-backend` skill.

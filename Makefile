@@ -34,7 +34,7 @@ help: ## Show this help message
 ########################################################
 
 ### App
-.PHONY: run build build-release dev build_apps test_apps
+.PHONY: run build build-release dev build_apps test_apps gen_tool_docs tool_surface_docs_check
 
 run: ## Run the HTTP API server (appctl serve)
 	cargo run -p appctl -- serve
@@ -133,6 +133,12 @@ build_apps: ## Rebuild every MCP App bundle (crates/mcp/apps/*/dist, committed)
 
 test_apps: ## Type-check and test every MCP App frontend
 	@for d in $(APPS); do echo "$(YELLOW)🧪 $$d$(RESET)"; (cd $$d && bun install --frozen-lockfile && bun run test) || exit 1; done
+
+gen_tool_docs: ## Regenerate the MCP tool reference (docs/content/docs/tools.mdx) from the registry
+	UPDATE_TOOL_DOCS=1 cargo test -q -p app-mcp --test tool_docs
+
+tool_surface_docs_check: ## Fail if the MCP tool reference has drifted from the registry
+	cargo test -q -p app-mcp --test tool_docs
 
 test_slow: ## Run slow tests (Rust placeholder)
 	@echo "$(YELLOW)⚠️ No slow Rust tests defined yet.$(RESET)"

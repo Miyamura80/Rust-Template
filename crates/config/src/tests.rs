@@ -232,3 +232,12 @@ fn auth_defaults_on_outside_dev() {
     cfg.auth.enabled = Some(false);
     assert!(!cfg.auth_enabled());
 }
+
+#[test]
+fn list_env_values_split_on_commas() {
+    assert_eq!(
+        super::split_list(" a.com, b.com ,,"),
+        vec!["a.com".to_string(), "b.com".to_string()]
+    );
+    assert!(super::split_list("").is_empty());
+}

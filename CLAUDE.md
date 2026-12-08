@@ -1,39 +1,69 @@
-This file provides guidance to AI agents working with code in this repository.
-
 ## Project Overview
 
-A Rust application-server template. Business logic is written **once** as a typed
-async `Command` in the `engine` crate and exposed over multiple transports - CLI,
-HTTP API, and (later) MCP - through the `appctl` binary. The `engine` core has no
-transport dependency; transports live in `crates/cli` behind cargo features. An
-optional React/Vite frontend (`frontend/`) talks to the HTTP API over `fetch`.
-**Note:** migrated away from Tauri/desktop and from Python - Rust for backend,
-Node/Bun for frontend/scripts.
+Rust port of MCP-Template's idea: **one codebase, three interfaces** (CLI, HTTP
+API, MCP) over one command registry. Business logic is a typed async `Command`
+in `crates/engine`; transports never contain logic. Optional React/Vite
+`frontend/` talks to the HTTP API. Rust for backend, Bun for frontend/scripts.
 **Before any other work in this repo, enable prek:** `bun add -g prek && prek install`. Hooks are defined in `prek.toml`.
+
+**MCP is an actively-evolving spec.** Verify transports, auth and primitives
+against the current spec (and the `rmcp` version in `Cargo.lock`) before
+writing MCP code; don't rely on training data.
 
 ## Common Commands
 
 ```bash
-make run                # Run the HTTP API server (= appctl serve)
-cargo test --workspace  # Run Rust tests
-cargo clippy --workspace --all-targets -- -D warnings
-appctl call ping --json # Invoke a command headlessly
+make run                # appctl serve: REST /api/v1 + MCP /mcp, one port
+appctl call <cmd> --args '{...}'   # any command headlessly; `appctl list` to see them
+appctl mcp              # MCP over stdio (legacy/dev)
 make new name=fetch_url # Scaffold a new engine command
+make gen_tool_docs      # Regenerate docs/content/docs/tools.mdx after adding a command
+make test_apps          # MCP App frontends (crates/mcp/apps/*); make build_apps rebuilds dist
 make init PROFILE=... DRY_RUN=1  # Onboard the template into a real project
-make dev                # Optional frontend: Vite dev server, /api → appctl serve
 ```
 
 ## Architecture
 
-- **crates/engine/** - typed async `Command` registry with `inventory`
-  self-registration; per-request `Ctx`; capability traits. No transport deps.
-- **crates/cli/** - the `appctl` binary; `cli` and `http-api` are cargo features
-  (both default), so `appctl init` can prune a surface and still compile.
-- **crates/config/** - crate `app-config`; `AppConfig` (secrets) vs sanitized
-  `FrontendConfig` (served over HTTP). The sanitizer is a security boundary.
-- **frontend/** - optional React/Vite app, `fetch`-based `/api/v1` client.
+Layering (top calls down, never the reverse; `make import_lint` enforces engine purity):
 
-> **Making backend changes?** Use the `update-backend` skill for architecture details, command patterns, trait implementations, config access, and `appctl` testing workflows.
+- **Transports:** `crates/cli` (`appctl`; `cli` / `http-api` / `mcp` cargo
+  features) and `crates/mcp` (`app-mcp`, rmcp server). HTTP-only concerns
+  (auth middleware, Idempotency-Key, CORS) live in `crates/cli/src/http/`.
+- **Engine:** `Command` trait (`crates/engine/src/commands/mod.rs:125`), registry
+  `call` checks scopes then runs (`registry.rs:94`). `Ctx` carries `request_id`,
+  `identity`, `db()`, `llm()`.
+- **Infra:** `engine::db` (sqlx `Any`: SQLite or Postgres by URL; migrations in
+  `crates/engine/migrations/` must stay portable), `engine::llm`
+  (`LlmOps`, `provider/model` strings), `app-config` (`AppConfig` secrets vs
+  sanitized `FrontendConfig`: the sanitizer is a security boundary).
+
+### Adding a command
+
+1. `make new name=<cmd>`; Input/Output derive `JsonSchema`. It self-registers as
+   a CLI command, `POST /api/v1/commands/<cmd>` and an MCP tool.
+2. Side effects -> `fn mutating() -> true`; irreversible -> `risk() -> Risk::Dangerous`
+   (MCP `destructiveHint`, hidden by `/mcp?dangerous_tools=false`). Admin-only ->
+   `expose() -> Expose::cli_only()`.
+3. Add it to `GROUPS` in `crates/mcp/tests/tool_docs.rs`, run `make gen_tool_docs`.
+4. Errors: return `CommandError`; its text reaches users and models, so never put
+   upstream error text in it (use `CommandError::internal`, which logs it).
+
+Mutating commands get REST `Idempotency-Key` enforcement (required; same key +
+same body replays, different body -> 422; `crates/cli/src/http/idempotency.rs:37`).
+Auth (`crates/cli/src/http/auth.rs:43`) is on unless `dev_env: dev`: `sk_` keys,
+SHA-256 stored, scopes `services:read` (non-mutating) / `services:execute`.
+
+### MCP: headless vs enhanced
+
+Tools are headless by default (registry output -> `structuredContent`). An
+`Enhancer` (`crates/mcp/src/enhancers/mod.rs:50`) wraps one tool on MCP only:
+elicit, attach a `ui://` app, add content. Crash fallback never re-executes a
+mutating command (`crates/mcp/src/server.rs:99`). `can_elicit()` is false on
+HTTP (JSON-response mode has no back-channel) and on 2026-07-28. Apps live in
+`crates/mcp/apps/<name>/` (bun, never npm); `dist/mcp-app.html` is committed and
+embedded with `include_str!`.
+
+> **Making backend changes?** Use the `update-backend` skill for patterns, testing (`FakeLlm`, `Db::in_memory()`, in-process MCP), and `appctl` workflows.
 
 ## Code Style
 

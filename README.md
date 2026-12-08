@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-<b>agent-ready Rust server + CLI template</b>
+<b>one Rust codebase, three interfaces: CLI, HTTP API and MCP</b>
 </p>
 
 <p align="center">
@@ -27,89 +27,96 @@
 
 ## Key Features
 
-A Rust application-server template: **write your business logic once as a typed
-`Command`, and expose it over multiple transports** - a CLI, an HTTP API, and
-(later) MCP - all from one shared core. An optional React/Vite frontend talks to
-the API over `fetch`.
+A Rust application server: **write business logic once as a typed `Command`,
+and serve it over three interfaces** (CLI, HTTP API, MCP) from one registry.
+The Rust counterpart of [MCP-Template](https://github.com/Miyamura80/MCP-Template).
 
 | Feature | Tech Stack |
 |---------|:----------:|
-| **Core** | `engine` crate - typed async `Command` registry (no transport deps) |
-| **CLI + API** | `appctl` binary - `call` / `serve` / `doctor` / `probe` / `run-scenario` |
-| **HTTP API** | `axum` + `tower` (CORS, tracing, timeout, request-id) |
-| **Contract** | `schemars` JSON Schema shared across CLI, API, and future MCP |
+| **Core** | `engine` crate: typed async `Command` registry, no transport deps |
+| **Interfaces** | `appctl call` (CLI), `appctl serve` (REST + `/mcp`), `appctl mcp` (stdio) |
+| **MCP** | `rmcp` streamable HTTP: 2026-07-28 stateless + handshake-era sessions |
+| **MCP Apps** | Enhancers, `ui://` iframe apps (ext-apps), elicitation |
+| **Contract** | `schemars` JSON Schema; `mutating` / `risk` / `expose` per command |
+| **Database** | `sqlx` (SQLite or Postgres by URL), embedded migrations |
+| **Safety** | `Idempotency-Key` replay for mutating REST calls; API-key auth with scopes |
+| **LLM** | Provider-neutral `LlmOps` (OpenAI-compatible + Anthropic), retries, fallback |
 | **Config** | `app-config` crate (YAML + `APP__` env overrides + sanitizer) |
 | **Frontend** (optional) | React + TypeScript + Vite, `fetch`-based API client |
-| **Logging** | `tracing` + redaction layer |
-| **Packaging** | `cargo-dist` (binaries + installers) and a server `Dockerfile` |
-| **Package Manager** | Bun |
-| **Formatting** | Biome + `cargo fmt` |
+| **Packaging** | `cargo-dist` binaries and a server `Dockerfile` |
 
 ## Architecture
 
 ```
-        ┌────────────────────────────────────────────────────────────┐
-        │  TRANSPORTS  (crates/cli - one binary `appctl`, subcommands) │
-        │                                                              │
-        │   appctl call <cmd> --args '{...}'   one-shot JSON I/O       │
-        │   appctl serve --port 8080           axum HTTP API           │
-        │   appctl doctor | probe | run-scenario                       │
-        │   appctl mcp                          (stub - see docs/mcp.md)│
-        └───────────────┬─────────────────────────┬───────────────────┘
-                        │                          │
-        optional bun/React frontend               │  same registry
-        ────────── HTTP/fetch ─────────▶ serve ────┤  + typed contract
-                                                   │
-        ┌──────────────────────────────────────────▼───────────────────┐
-        │  crates/engine  - the service core (no transport deps)         │
-        │    Command trait:  Input: JsonSchema + Deserialize             │
-        │                    Output: JsonSchema + Serialize              │
-        │    CommandRegistry (inventory self-registration) + schema()    │
-        │    Ctx (per-request): fs / network capabilities, request_id    │
-        └───────────────────────────┬───────────────────────────────────┘
-                                     │
-        ┌────────────────────────────▼──────────────────────────────────┐
-        │  crates/config (app-config) - AppConfig / FrontendConfig        │
-        │                 YAML + APP__ env overrides + secret sanitizer   │
-        └─────────────────────────────────────────────────────────────────┘
+          appctl call <cmd>        appctl serve :8080              appctl mcp
+          (CLI, JSON I/O)     ┌──────────┴──────────┐            (MCP stdio)
+                │             REST /api/v1/*      /mcp (MCP)            │
+                │             │ Idempotency-Key   │ enhancers, ui://    │
+                │             └──── API-key auth ─┘ apps, elicitation   │
+                │                       │                               │
+                └──────────────┬────────┴───────────────────────────────┘
+                               ▼
+        ┌──────────────────────────────────────────────────────────────┐
+        │ crates/engine   CommandRegistry (inventory self-registration) │
+        │   Command: Input/Output JsonSchema, mutating, risk, expose     │
+        │   authorize(identity scopes)  ->  run(input, Ctx)              │
+        │   Ctx: request_id, identity, db(), llm()                       │
+        └───────────┬──────────────────────┬──────────────────────────────┘
+                    ▼                      ▼
+        sqlx Db (SQLite/Postgres)    LlmOps (LlmClient | FakeLlm)
+        idempotency_keys, api_keys,  openai / gemini / groq /
+        notes (embedded migrations)  perplexity / anthropic
 ```
 
-- `crates/engine/` - all real logic; a typed, async `Command` registry with
-  self-registration (`inventory`). No CLI/HTTP dependency.
-- `crates/cli/` - the `appctl` binary. The `cli` and `http-api` surfaces are
-  cargo features (both on by default) so `appctl init` can prune one.
+- `crates/engine/` - commands, `Ctx`, database, idempotency, auth, LLM. No
+  transport dependency (enforced by `make import_lint`).
+- `crates/mcp/` (`app-mcp`) - the MCP server over the registry: tools,
+  enhancers, `ui://` app resources (`crates/mcp/apps/`).
+- `crates/cli/` - the `appctl` binary; `cli`, `http-api` and `mcp` are cargo
+  features (all on by default) so `appctl init` can prune one.
 - `crates/config/` - `AppConfig` (with secrets) vs the sanitized
   `FrontendConfig` served over HTTP. The sanitizer is a security boundary.
 - `crates/assetgen/` - `asset-gen` binary for `make banner` / `make logo`.
-- `frontend/` - optional React/Vite visualization app (`fetch` API client).
-- `docs/` - Next.js docs site.
+- `frontend/` - optional React/Vite app; `docs/` - Next.js docs site.
 
 ## Quick Start
 
 ```bash
-# 1. Onboard the template into a real project (dry-run first, then apply)
-make init PROFILE=cli+server DRY_RUN=1
-make init PROFILE=cli+server
-
-# 2. Build + test the workspace
+# 1. Build + test
 cargo build --workspace
 cargo test --workspace
 
-# 3. Run the HTTP API
-make run                    # = appctl serve   (GET /healthz, /api/v1/commands)
+# 2. Run the server: REST on /api/v1, MCP on /mcp (SQLite at data/app.db)
+make run
 
-# 4. Call a command headlessly
-cargo run -p appctl -- call ping --json
-cargo run -p appctl -- call read_file --args '{"path": "/etc/hostname"}' --json
+# 3. Call commands headlessly
+cargo run -p appctl -- list
+cargo run -p appctl -- call greet --args '{"name": "Ada"}'
+cargo run -p appctl -- call note_create --args '{"body": "hello"}'
 
-# 5. (optional) Run the frontend against the API
-bun install
-make dev                    # Vite dev server; /api is proxied to appctl serve
+# 4. Connect an MCP client to http://localhost:8080/mcp, or over stdio:
+cargo run -p appctl -- mcp
 ```
 
-Scaffold a new command with `make new name=fetch_url` (or `appctl new
-fetch_url`) - it self-registers, so it's immediately callable over the CLI and
-the API.
+Scaffold a new command with `make new name=fetch_url`. It self-registers, so it
+is immediately a CLI command, a REST route and an MCP tool. The MCP tool
+reference (`docs/content/docs/tools.mdx`) is generated: run `make
+gen_tool_docs` after adding one.
+
+### Mutating commands and auth
+
+A command that overrides `mutating() -> true` needs an `Idempotency-Key`
+header over REST; a retry with the same key replays the first response. Outside
+`dev_env: dev`, `/api/v1/commands*` and `/mcp` require an API key:
+
+```bash
+appctl call api_key_create --args '{"user_id": "me", "scopes": ["standard"]}'
+curl -H "X-API-KEY: sk_..." -H "Idempotency-Key: 1" -d '{"body":"hi"}' \
+  localhost:8080/api/v1/commands/note_create
+```
+
+`read_only` keys get `services:read` (non-mutating commands); `standard` adds
+`services:execute`.
 
 ## Asset Generation
 
@@ -126,8 +133,17 @@ Configuration is handled in Rust and exposed to the frontend over HTTP.
 
 ### Environment Variables
 Prefix variables with `APP__` to override YAML settings (e.g.,
-`APP__MODEL_NAME=gpt-4`, `APP__SERVER__PORT=9090`). Point a deployed binary at
-its config file with `APP_CONFIG_PATH`.
+`APP__SERVER__PORT=9090`, `APP__DATABASE__URL=postgres://...`,
+`APP__GEMINI_API_KEY=...`). Point a deployed binary at its config file with
+`APP_CONFIG_PATH`.
+
+### Deploying
+
+The `Dockerfile` runs `appctl serve` as an unprivileged user with
+`APP__DEV_ENV=prod` (auth on) and SQLite on a volume. For more than one
+replica, set `APP__DATABASE__URL` to Postgres. Add your public hostname to
+`APP__MCP__ALLOWED_HOSTS` (the `/mcp` DNS-rebinding guard rejects unknown
+`Host` headers).
 
 ## Agent Skills
 
@@ -135,7 +151,7 @@ Claude Code skills live in `.claude/skills/`. Invoke them with `/skill-name`.
 
 | Skill | Description |
 |-------|-------------|
-| `/update-backend` | Guide for Rust backend changes - engine commands, traits, CLI/API, testing |
+| `/update-backend` | Guide for Rust backend changes - commands, MCP enhancers, DB, auth, LLM, testing |
 | `/onboarding` | Turn this template into a real project (interview → dry-run → prune) |
 | `/code-quality` | Run formatting and linting checks (Biome + Clippy) |
 | `/prd` | Generate a Product Requirements Document for a new feature |

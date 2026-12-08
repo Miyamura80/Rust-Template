@@ -1,0 +1,112 @@
+---
+title: MCP Tools
+description: Every tool the MCP server exposes, generated from the command registry
+---
+
+Connect an MCP client to `/mcp` on `appctl serve` (streamable HTTP) or run
+`appctl mcp` (stdio). Commands marked CLI-only (`config_set`, `api_key_*`)
+are not listed here. Add `?dangerous_tools=false` to the `/mcp` URL to hide
+destructive tools.
+
+{/* BEGIN generated: make gen_tool_docs */}
+
+This server exposes **9 tools** over MCP. Generated from the command registry; descriptions are exactly what an MCP client is told.
+
+## Notes
+
+### `note_create`
+
+Save a note for the current user
+
+**Hints:** writes data
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `body` | string | yes | The note text (1 to 10,000 characters). |
+
+### `note_list`
+
+List the current user's notes, newest first
+
+**Hints:** read-only, idempotent · **UI:** renders `ui://appctl/notes`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `limit` | integer | no | Maximum notes to return, newest first (1 to 100, default 20). |
+
+### `note_delete`
+
+Permanently delete one of the current user's notes
+
+**Hints:** writes data, destructive
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The `id` returned by note_create or note_list. |
+
+## LLM
+
+### `ask`
+
+Ask the configured LLM a single question and return its answer
+
+**Hints:** read-only, idempotent
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `prompt` | string | yes | The question or instruction. |
+| `max_tokens` | integer | no | Upper bound on the answer's length, in tokens. |
+| `model` | string | no | `provider/model` to use instead of `default_llm.default_model`. |
+| `system` | string | no | Optional system prompt. |
+
+## Diagnostics
+
+### `ping`
+
+Liveness check; returns \{ pong: true \}.
+
+**Hints:** read-only, idempotent
+
+No arguments.
+
+### `doctor`
+
+Check that this deployment is configured correctly (config, database, API keys, production safety)
+
+**Hints:** read-only, idempotent
+
+No arguments.
+
+### `config_show`
+
+Show the effective configuration (secrets excluded)
+
+**Hints:** read-only, idempotent
+
+No arguments.
+
+### `config_get`
+
+Get a configuration value by dot-separated key (secrets excluded)
+
+**Hints:** read-only, idempotent
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `key` | string | yes | Dot-separated key, e.g. `server.port` or `default_llm.default_model`. |
+
+## Examples
+
+### `greet`
+
+Greet a user by name
+
+**Hints:** read-only, idempotent
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Who to greet. |
+| `shout` | boolean | no | Upper-case the greeting. |
+| `times` | integer | no | How many times the caller wants it repeated (echoed back). |
+
+{/* END generated */}

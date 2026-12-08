@@ -1,37 +1,74 @@
 ---
 title: API Reference
-description: API overview and placeholders for future endpoints
+description: REST endpoints, authentication, idempotency and errors
 ---
 
 ## Overview
 
-This template does not ship with a public API by default. Use this page as a
-starting point for documenting any endpoints you add.
+`appctl serve` exposes every registered command over REST on one port, next to
+MCP at `/mcp`. Commands are derived from the engine registry, so the
+[tool reference](/docs/tools) lists the same names and schemas.
 
-## Base URL
-
-Set this once your service is deployed, for example:
-
-```
-https://api.example.com
-```
+| Method | Path | Auth | Purpose |
+|--------|------|------|---------|
+| `GET` | `/healthz` | no | Liveness |
+| `GET` | `/api/v1/config` | no | Sanitized frontend config (never secrets) |
+| `GET` | `/api/v1/commands` | yes | Commands with input/output JSON Schemas |
+| `POST` | `/api/v1/commands/{name}` | yes | Run a command: body = input, response = output |
 
 ## Authentication
 
-Describe required headers or tokens here (for example, bearer tokens or API
-keys).
+Auth is on unless `dev_env` is `dev`. Create a key with the CLI (it is CLI-only):
 
-## Error Format
-
-Document the error envelope your API returns. Example shape:
-
-```
-{
-  "error": "string",
-  "message": "string"
-}
+```bash
+appctl call api_key_create --args '{"user_id":"alice","scopes":["standard"]}'
 ```
 
-## Endpoints
+Send it as `X-API-KEY: sk_...` or `Authorization: Bearer sk_...`. Keys are
+stored as SHA-256 hashes. Scopes:
 
-Add your endpoints here as they are implemented.
+- `services:read` runs non-mutating commands (template `read_only`).
+- `services:execute` also runs mutating commands (template `standard`).
+- `*` or no scopes means unrestricted (template `admin`).
+
+A missing or unknown key returns `401` with `WWW-Authenticate: Bearer`; a key
+without the needed scope returns `403`.
+
+## Idempotency
+
+Mutating commands require an `Idempotency-Key` header:
+
+- Same key and same body: the stored response is replayed with
+  `idempotent-replayed: true`.
+- Same key and a different body: `422`.
+- Same key while the first request is still running: `409`.
+
+```bash
+curl -X POST localhost:8080/api/v1/commands/note_create \
+  -H "Authorization: Bearer $KEY" -H "Idempotency-Key: $(uuidgen)" \
+  -H "content-type: application/json" -d '{"body":"hello"}'
+```
+
+## Errors
+
+Errors use one body shape and a status derived from the error code:
+
+```json
+{ "error": { "code": "INVALID_INPUT", "message": "body must not be empty" } }
+```
+
+| Code | Status |
+|------|--------|
+| `INVALID_INPUT` | 400 |
+| `UNAUTHORIZED` | 401 |
+| `PERMISSION_DENIED` | 403 |
+| `NOT_FOUND` | 404 |
+| `CONFLICT` | 409 |
+| `UNSUPPORTED` | 422 |
+| `DEPENDENCY_MISSING` | 503 |
+| `NETWORK_ERROR` | 502 |
+| `TIMEOUT` | 504 |
+| `INTERNAL_ERROR` | 500 |
+
+Every response carries `x-run-id`; send your own `x-run-id` or `x-request-id`
+to correlate logs.

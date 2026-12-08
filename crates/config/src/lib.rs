@@ -400,7 +400,32 @@ fn load_config() -> Result<AppConfig, ConfigError> {
         // Map nested env vars like APP__LOGGING__VERBOSE=true
         .add_source(Environment::with_prefix("APP").separator("__"));
 
+    // List settings come from one comma-separated env var
+    // (APP__MCP__ALLOWED_HOSTS=a.com,b.com). Overrides beat every source.
+    let mut builder = builder;
+    for key in LIST_ENV_KEYS {
+        let var = format!("APP__{}", key.replace('.', "__").to_ascii_uppercase());
+        if let Ok(raw) = std::env::var(&var) {
+            builder = builder.set_override(*key, split_list(&raw))?;
+        }
+    }
+
     builder.build()?.try_deserialize()
+}
+
+/// Settings that are lists of strings, settable as `a,b,c` from the env.
+const LIST_ENV_KEYS: &[&str] = &[
+    "mcp.allowed_hosts",
+    "mcp.allowed_origins",
+    "server.cors_allow_origins",
+];
+
+fn split_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 #[cfg(test)]

@@ -14,15 +14,36 @@ be fully exercised in CI.
 
 - [ ] **Downloaded binary runs** - On each target OS (macOS, Windows, Linux),
   download the release archive, extract `appctl`, and run `appctl --help`,
-  `appctl call ping --json`, and `appctl doctor --json`. Also run `appctl mcp`
-  and confirm the documented stub behaviour: a stderr "not implemented" notice
-  and exit code 69.
+  `appctl call ping`, and `appctl call doctor`. Also start `appctl mcp` and
+  confirm a stdio MCP host (e.g. MCP Inspector) lists the tools.
 - [ ] **`serve` binds and shuts down** - Run `appctl serve`, hit
   `GET /healthz`, then send SIGINT/SIGTERM (Ctrl-C) and confirm it shuts down
   gracefully without a panic or hung socket.
 - [ ] **Config via env** - Start with `APP__SERVER__PORT=9090` and confirm the
   server binds the overridden port; point `APP_CONFIG_PATH` at a file and
   confirm it loads.
+
+## MCP in real hosts
+
+- [ ] **Streamable HTTP** - Run `appctl serve`, create a key with
+  `appctl call api_key_create --args '{"user_id":"me"}'`, and connect a real
+  MCP host to `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer sk_...`.
+  Confirm tools list and `note_create` / `note_list` work.
+- [ ] **Notes app renders** - In a host that supports MCP Apps, call
+  `note_list` and confirm the `ui://appctl/notes` iframe renders the notes.
+- [ ] **Delete confirmation** - Over stdio, in a host that supports
+  elicitation, call `note_delete` and confirm the host asks before deleting;
+  declining leaves the note in place.
+- [ ] **`ask` with a real key** - Set `APP__GEMINI_API_KEY` (or the provider of
+  `default_llm.default_model`) and run `appctl call ask --args '{"prompt":"hi"}'`.
+
+## Docker image
+
+- [ ] **Image builds and serves** - `docker build -t appctl .`, run it with
+  `-p 8080:8080 -v appctl-data:/var/lib/appctl/data`, create a key with
+  `docker exec <id> appctl call api_key_create --args '{"user_id":"me"}'`, and
+  confirm `POST /api/v1/commands/note_list` works with that key. Restart the
+  container and confirm notes survive.
 
 ## Frontend end-to-end (optional)
 
