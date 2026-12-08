@@ -113,6 +113,13 @@ fn check_production_safety() -> Check {
     if cfg.dev_env == "dev" {
         return Check::new("production_safety", CheckStatus::Pass, "dev environment");
     }
+    if !cfg.auth_enabled() {
+        return Check::new(
+            "production_safety",
+            CheckStatus::Warn,
+            "API-key auth is disabled outside dev; unset auth.enabled",
+        );
+    }
     if cfg.server.cors_allow_origins.is_empty() {
         return Check::new(
             "production_safety",
@@ -120,7 +127,7 @@ fn check_production_safety() -> Check {
             "CORS is permissive; set server.cors_allow_origins",
         );
     }
-    Check::new("production_safety", CheckStatus::Pass, "CORS allowlist set")
+    Check::new("production_safety", CheckStatus::Pass, "auth on, CORS allowlist set")
 }
 
 async fn check_database(cx: &Ctx<'_>) -> Check {

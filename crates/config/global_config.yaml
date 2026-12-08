@@ -28,6 +28,14 @@ database:
   max_connections: 5
 
 ########################################################
+# Auth (API keys on /api/v1/commands and /mcp)
+########################################################
+auth:
+  # null = required unless dev_env is "dev"; true/false forces it. Create keys
+  # with: appctl call api_key_create --args '{"user_id":"me","scopes":["standard"]}'
+  enabled: null
+
+########################################################
 # MCP (/mcp on appctl serve, and appctl mcp over stdio)
 ########################################################
 mcp:

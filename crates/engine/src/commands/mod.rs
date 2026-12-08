@@ -40,6 +40,7 @@ use schemars::JsonSchema;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
+mod api_keys;
 mod config;
 mod doctor;
 mod greet;

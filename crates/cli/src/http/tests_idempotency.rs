@@ -13,6 +13,7 @@ async fn app_with_db() -> Router {
         AppState {
             caps: Arc::new(AppContext::default().with_db(Db::in_memory().await.unwrap())),
             registry: Arc::new(CommandRegistry::new()),
+            auth_required: false,
         },
         &ServeSettings::default(),
     )
@@ -120,6 +121,7 @@ async fn no_database_is_503() {
         AppState {
             caps: Arc::new(AppContext::default()),
             registry: Arc::new(CommandRegistry::new()),
+            auth_required: false,
         },
         &ServeSettings::default(),
     );

@@ -5,6 +5,7 @@
 //! (no CLI, axum, HTTP or MCP types), so the same registry runs over the CLI,
 //! the HTTP API and MCP.
 
+pub mod auth;
 pub mod commands;
 pub mod context;
 pub mod db;

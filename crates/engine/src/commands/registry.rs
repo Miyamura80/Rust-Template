@@ -86,9 +86,16 @@ impl CommandRegistry {
             .collect()
     }
 
-    /// Deserialize `args`, run, serialize the typed `Output`. Transports check
-    /// [`CommandSchema::expose`] before calling; this does not.
+    /// Deserialize `args`, run, serialize the typed `Output`.
+    ///
+    /// When `cx` carries an identity, its scopes are checked first
+    /// ([`crate::auth::authorize`]), so every authenticated transport enforces
+    /// the same rule. Transports check [`CommandSchema::expose`] themselves.
     pub async fn call(&self, name: &str, args: Value, cx: &Ctx<'_>) -> Result<Value, CommandError> {
+        let Some(schema) = self.schema(name) else {
+            return Err(CommandError::NotFound(format!("unknown command: {name}")));
+        };
+        crate::auth::authorize(cx.identity.as_ref(), &schema)?;
         match self.get(name) {
             Some(cmd) => cmd.run_json(args, cx).await,
             None => Err(CommandError::NotFound(format!("unknown command: {name}"))),
@@ -209,6 +216,22 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, CommandError::InvalidInput(_)));
+    }
+
+    #[tokio::test]
+    async fn identity_scopes_are_enforced() {
+        let caps = AppContext::default();
+        let read_only = Ctx::new(&caps).with_identity(Some(crate::Identity {
+            subject: "u".into(),
+            scopes: vec!["services:read".into()],
+        }));
+        let reg = CommandRegistry::new();
+        assert!(reg.call("ping", Value::Null, &read_only).await.is_ok());
+        let err = reg
+            .call("note_create", serde_json::json!({"body": "x"}), &read_only)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CommandError::PermissionDenied(_)), "{err}");
     }
 
     #[tokio::test]

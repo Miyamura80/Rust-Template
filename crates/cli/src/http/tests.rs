@@ -14,6 +14,7 @@ fn test_app() -> Router {
         AppState {
             caps: Arc::new(AppContext::default()),
             registry: Arc::new(CommandRegistry::new()),
+            auth_required: false,
         },
         &ServeSettings::default(),
     )

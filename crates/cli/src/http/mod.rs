@@ -8,6 +8,7 @@
 //! driven in-process by `tower::ServiceExt::oneshot` in tests. With the `mcp`
 //! feature, the MCP streamable-HTTP service is nested at `/mcp`.
 
+mod auth;
 mod handlers;
 mod idempotency;
 mod problem;
@@ -33,6 +34,8 @@ use tower_http::{
 pub struct AppState {
     pub caps: Arc<AppContext>,
     pub registry: Arc<CommandRegistry>,
+    /// Require an API key on `/api/v1/commands*` and `/mcp`.
+    pub auth_required: bool,
 }
 
 /// Operational tunables for the HTTP server, sourced from `global_config.yaml`
@@ -41,6 +44,7 @@ pub struct AppState {
 pub struct ServeSettings {
     pub request_timeout: Duration,
     pub cors_allow_origins: Vec<String>,
+    pub auth_required: bool,
 }
 
 impl Default for ServeSettings {
@@ -48,18 +52,21 @@ impl Default for ServeSettings {
         Self {
             request_timeout: Duration::from_secs(30),
             cors_allow_origins: Vec::new(),
+            auth_required: false,
         }
     }
 }
 
 impl ServeSettings {
-    /// Project the loaded `server` config block into serve-time settings. A
-    /// `0` (or absent) timeout falls back to 30s rather than 408-ing instantly.
-    pub fn from_config(cfg: &app_config::ServerConfig) -> Self {
-        let secs = cfg.request_timeout_secs.filter(|&s| s > 0).unwrap_or(30);
+    /// Project the loaded config into serve-time settings. A `0` (or absent)
+    /// timeout falls back to 30s rather than 408-ing instantly.
+    pub fn from_config(cfg: &app_config::AppConfig) -> Self {
+        let server = &cfg.server;
+        let secs = server.request_timeout_secs.filter(|&s| s > 0).unwrap_or(30);
         Self {
             request_timeout: Duration::from_secs(secs),
-            cors_allow_origins: cfg.cors_allow_origins.clone(),
+            cors_allow_origins: server.cors_allow_origins.clone(),
+            auth_required: cfg.auth_enabled(),
         }
     }
 }
@@ -90,18 +97,19 @@ fn cors_layer(origins: &[String]) -> CorsLayer {
 
 /// Build the router. Pure function of state + settings → easy to unit-test.
 pub fn build_app(state: AppState, settings: &ServeSettings) -> Router {
-    let api = Router::new()
+    let commands = Router::new()
         .route("/commands", get(list_commands))
-        .route("/commands/{name}", post(run_command))
-        .route("/config", get(get_config));
+        .route("/commands/{name}", post(run_command));
+    // Everything that runs commands sits behind the API-key check.
+    let protected = mount_mcp(Router::new().nest("/api/v1", commands), &state).route_layer(
+        axum::middleware::from_fn_with_state(state.clone(), auth::require_api_key),
+    );
 
-    let router = Router::new()
+    Router::new()
         .route("/healthz", get(healthz))
-        .nest("/api/v1", api);
-    let router = mount_mcp(router, &state);
-
-    router
-        // Middleware seam: auth / rate-limit slot in here later, never in engine.
+        .route("/api/v1/config", get(get_config))
+        .merge(protected)
+        // Cross-cutting middleware (rate limits slot in here), never in engine.
         .layer(TraceLayer::new_for_http())
         .layer(cors_layer(&settings.cors_allow_origins))
         .layer(TimeoutLayer::with_status_code(
@@ -133,9 +141,18 @@ pub async fn run_server(
     registry: CommandRegistry,
     settings: ServeSettings,
 ) {
+    if settings.auth_required && caps.db().is_none() {
+        eprintln!("error: auth is enabled but no database is configured (API keys live there).");
+        eprintln!("hint: set database.url, or auth.enabled: false for local development.");
+        std::process::exit(1);
+    }
+    if !settings.auth_required && app_config::get_config().dev_env != "dev" {
+        eprintln!("warning: auth is disabled outside dev; anyone can call /api/v1 and /mcp");
+    }
     let state = AppState {
         caps: Arc::new(caps),
         registry: Arc::new(registry),
+        auth_required: settings.auth_required,
     };
     // Permissive CORS is fine for local dev, but warn if it's left open outside
     // a dev environment so a production deploy doesn't silently accept any origin.
@@ -199,5 +216,7 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_auth;
 #[cfg(test)]
 mod tests_idempotency;

@@ -166,7 +166,7 @@ async fn main() {
             let cfg = &config.server;
             let host = host.unwrap_or_else(|| cfg.host.clone());
             let port = port.unwrap_or(cfg.port);
-            let settings = http::ServeSettings::from_config(cfg);
+            let settings = http::ServeSettings::from_config(config);
             http::run_server(host, port, ctx, registry, settings).await
         }
     }

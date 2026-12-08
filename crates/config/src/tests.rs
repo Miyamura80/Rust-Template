@@ -169,6 +169,7 @@ fn test_frontend_config_sanitization() {
             url: Some("postgres://user:hunter2@db/app".into()),
             max_connections: 5,
         },
+        auth: AuthConfig::default(),
         features: HashMap::new(),
         openai_api_key: Some("secret-key".to_string()),
         anthropic_api_key: None,
@@ -218,4 +219,16 @@ fn test_logging_verbose_default_is_false() {
         !config.logging.verbose,
         "Logging verbose should be false by default"
     );
+}
+
+#[test]
+fn auth_defaults_on_outside_dev() {
+    let mut cfg = load_config().expect("Should load config");
+    cfg.auth.enabled = None;
+    cfg.dev_env = "dev".into();
+    assert!(!cfg.auth_enabled());
+    cfg.dev_env = "prod".into();
+    assert!(cfg.auth_enabled());
+    cfg.auth.enabled = Some(false);
+    assert!(!cfg.auth_enabled());
 }

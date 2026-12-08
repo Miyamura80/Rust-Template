@@ -32,6 +32,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub database: DatabaseConfig,
     #[serde(default)]
+    pub auth: AuthConfig,
+    #[serde(default)]
     pub features: HashMap<String, bool>,
 
     // Secret credentials - never serialized (`skip_serializing` = the security
@@ -123,6 +125,22 @@ impl Default for ServerConfig {
             request_timeout_secs: None,
             cors_allow_origins: Vec::new(),
         }
+    }
+}
+
+/// API-key authentication on `/api/v1/commands` and `/mcp`.
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct AuthConfig {
+    /// `None` (unset) = required everywhere except `dev_env: dev`, so a
+    /// production deploy is never open by accident.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+impl AppConfig {
+    /// Whether callers must present an API key.
+    pub fn auth_enabled(&self) -> bool {
+        self.auth.enabled.unwrap_or(self.dev_env != "dev")
     }
 }
 
