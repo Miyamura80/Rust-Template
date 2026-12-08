@@ -1,6 +1,6 @@
 ---
 title: API Reference
-description: REST endpoints, authentication, idempotency and errors
+description: REST endpoints, authentication, rate limits, idempotency and errors
 ---
 
 ## Overview
@@ -34,6 +34,29 @@ stored as SHA-256 hashes. Scopes:
 A missing or unknown key returns `401` with `WWW-Authenticate: Bearer`; a key
 without the needed scope returns `403`.
 
+## Rate limiting
+
+`/api/v1/commands*` and `/mcp` share one in-memory GCRA limiter per process,
+keyed by the authenticated subject (the API key's `user_id`, so all keys of one
+owner share a bucket). With auth off, the key is the client IP (or the first
+`X-Forwarded-For` hop when `rate_limit.trust_forwarded_for` is set). Public
+routes (`/healthz`, `/api/v1/config`) are not limited, and a request rejected
+with `401` spends nothing.
+
+| Setting | Default | Env override |
+|---------|---------|--------------|
+| `rate_limit.enabled` | `true` | `APP__RATE_LIMIT__ENABLED` |
+| `rate_limit.requests_per_minute` | `600` | `APP__RATE_LIMIT__REQUESTS_PER_MINUTE` |
+| `rate_limit.burst` | `60` | `APP__RATE_LIMIT__BURST` |
+| `rate_limit.max_tracked` | `100000` | `APP__RATE_LIMIT__MAX_TRACKED` |
+| `rate_limit.trust_forwarded_for` | `false` | `APP__RATE_LIMIT__TRUST_FORWARDED_FOR` |
+
+Over the limit, the response is `429` with `Retry-After` (seconds) and the code
+`RATE_LIMITED`. Idempotent replays count as requests. Idle buckets are evicted;
+when `max_tracked` subjects are active at once, new subjects get `429` until
+buckets drain. Each replica keeps its own buckets, so N replicas allow N times
+the rate.
+
 ## Idempotency
 
 Mutating commands require an `Idempotency-Key` header:
@@ -64,6 +87,7 @@ Errors use one body shape and a status derived from the error code:
 | `PERMISSION_DENIED` | 403 |
 | `NOT_FOUND` | 404 |
 | `CONFLICT` | 409 |
+| `RATE_LIMITED` | 429 |
 | `DEPENDENCY_MISSING` | 503 |
 | `NETWORK_ERROR` | 502 |
 | `TIMEOUT` | 504 |

@@ -3,11 +3,11 @@
 //!
 //! Every failure is a [`CommandError`], so its HTTP status comes from one
 //! function ([`status_for`]). The only exceptions are statuses a spec fixes
-//! regardless of the error class (the idempotency contract's 422s), set with
-//! [`ApiError::with_status`].
+//! regardless of the error class (the idempotency contract's 422s, the rate
+//! limiter's 429), set with [`ApiError::with_status`].
 
 use axum::{
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -50,6 +50,10 @@ pub(crate) struct ApiError {
     err: CommandError,
     status: StatusCode,
     run_id: Option<String>,
+    /// Replaces the body's `code` when no `ErrorCode` fits (`RATE_LIMITED`).
+    code: Option<&'static str>,
+    /// Set after the defaults, so they win (e.g. a richer `WWW-Authenticate`).
+    headers: Vec<(HeaderName, HeaderValue)>,
 }
 
 impl ApiError {
@@ -64,6 +68,23 @@ impl ApiError {
         self.run_id = Some(run_id.to_owned());
         self
     }
+
+    pub(crate) fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        self.headers.push((name, value));
+        self
+    }
+
+    /// `429 RATE_LIMITED` with `Retry-After` in whole seconds (at least 1).
+    pub(crate) fn rate_limited(retry_after_secs: u64) -> Self {
+        let secs = retry_after_secs.max(1);
+        let mut e = Self::from(CommandError::Conflict(format!(
+            "rate limit exceeded; retry after {secs}s"
+        )))
+        .with_status(StatusCode::TOO_MANY_REQUESTS)
+        .with_header(header::RETRY_AFTER, HeaderValue::from(secs));
+        e.code = Some("RATE_LIMITED");
+        e
+    }
 }
 
 impl From<CommandError> for ApiError {
@@ -72,6 +93,8 @@ impl From<CommandError> for ApiError {
             status: status_for(&err),
             err,
             run_id: None,
+            code: None,
+            headers: Vec::new(),
         }
     }
 }
@@ -79,7 +102,17 @@ impl From<CommandError> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let code = self.err.error_code();
-        let body = json!({ "error": { "code": code.as_str(), "message": self.err.to_string() } });
+        let message = match self.code {
+            // The variant's prefix ("conflict: ") would contradict the code.
+            Some(_) => self
+                .err
+                .to_string()
+                .split_once(": ")
+                .map_or_else(|| self.err.to_string(), |(_, rest)| rest.to_owned()),
+            None => self.err.to_string(),
+        };
+        let body =
+            json!({ "error": { "code": self.code.unwrap_or(code.as_str()), "message": message } });
         let mut resp = (self.status, Json(body)).into_response();
         if let Some(id) = &self.run_id {
             insert_run_id(resp.headers_mut(), id);
@@ -87,6 +120,9 @@ impl IntoResponse for ApiError {
         if code == ErrorCode::Unauthorized {
             resp.headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        for (name, value) in self.headers {
+            resp.headers_mut().insert(name, value);
         }
         resp
     }

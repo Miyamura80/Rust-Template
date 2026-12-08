@@ -13,6 +13,7 @@ mod handlers;
 mod idempotency;
 pub(crate) use idempotency::spawn_sweeper;
 mod problem;
+mod rate_limit;
 
 use handlers::{get_config, healthz, list_commands, run_command};
 use std::sync::Arc;
@@ -44,6 +45,9 @@ pub struct AppState {
 pub struct ServeSettings {
     pub request_timeout: Duration,
     pub cors_allow_origins: Vec<String>,
+    /// `None` = no rate limiting (the default for tests and embedding;
+    /// [`ServeSettings::from_config`] turns it on unless config says off).
+    pub rate_limit: Option<app_config::RateLimitConfig>,
 }
 
 impl Default for ServeSettings {
@@ -51,6 +55,7 @@ impl Default for ServeSettings {
         Self {
             request_timeout: Duration::from_secs(30),
             cors_allow_origins: Vec::new(),
+            rate_limit: None,
         }
     }
 }
@@ -64,6 +69,7 @@ impl ServeSettings {
         Self {
             request_timeout: Duration::from_secs(secs),
             cors_allow_origins: server.cors_allow_origins.clone(),
+            rate_limit: Some(cfg.rate_limit.clone()),
         }
     }
 }
@@ -97,16 +103,29 @@ pub fn build_app(state: AppState, settings: &ServeSettings) -> Router {
     let commands = Router::new()
         .route("/commands", get(list_commands))
         .route("/commands/{name}", post(run_command));
-    // Everything that runs commands sits behind the API-key check.
-    let protected = mount_mcp(Router::new().nest("/api/v1", commands), &state).route_layer(
-        axum::middleware::from_fn_with_state(state.clone(), auth::require_api_key),
-    );
+    // Everything that runs commands sits behind the API-key check, then the
+    // per-subject rate limit (the last `route_layer` runs first).
+    let mut protected = mount_mcp(Router::new().nest("/api/v1", commands), &state);
+    if let Some(rl) = settings
+        .rate_limit
+        .as_ref()
+        .and_then(rate_limit::RateLimiter::from_config)
+    {
+        protected = protected.route_layer(axum::middleware::from_fn_with_state(
+            Arc::new(rl),
+            rate_limit::limit,
+        ));
+    }
+    let protected = protected.route_layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        auth::require_api_key,
+    ));
 
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/v1/config", get(get_config))
         .merge(protected)
-        // Cross-cutting middleware (rate limits slot in here), never in engine.
+        // Cross-cutting middleware, never in engine.
         .layer(TraceLayer::new_for_http())
         .layer(cors_layer(&settings.cors_allow_origins))
         .layer(TimeoutLayer::with_status_code(
@@ -152,6 +171,8 @@ pub async fn run_server(
         host.to_string()
     };
     eprintln!("appctl serve listening on http://{display_host}:{port}");
+    // Connect info gives the rate limiter a client IP when auth is off.
+    let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
@@ -188,3 +209,5 @@ mod tests;
 mod tests_auth;
 #[cfg(test)]
 mod tests_idempotency;
+#[cfg(test)]
+mod tests_rate_limit;

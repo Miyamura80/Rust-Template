@@ -170,6 +170,7 @@ fn test_frontend_config_sanitization() {
             max_connections: 5,
         },
         auth: AuthConfig::default(),
+        rate_limit: RateLimitConfig::default(),
         features: HashMap::new(),
         openai_api_key: Some("secret-key".to_string()),
         anthropic_api_key: None,
@@ -240,4 +241,22 @@ fn list_env_values_split_on_commas() {
         vec!["a.com".to_string(), "b.com".to_string()]
     );
     assert!(super::split_list("").is_empty());
+}
+
+#[test]
+#[serial]
+fn rate_limit_defaults_and_env_overrides() {
+    let cfg = load_config().expect("Should load config");
+    assert!(cfg.rate_limit.enabled);
+    assert_eq!(cfg.rate_limit.requests_per_minute, 600);
+    let _off = EnvGuard::new("APP__RATE_LIMIT__ENABLED", "false");
+    let _rpm = EnvGuard::new("APP__RATE_LIMIT__REQUESTS_PER_MINUTE", "5");
+    let mut cfg = load_config().expect("Should load config");
+    assert!(!cfg.rate_limit.enabled);
+    assert_eq!(cfg.rate_limit.requests_per_minute, 5);
+    cfg.dev_env = "prod".into();
+    assert!(cfg
+        .production_warnings()
+        .iter()
+        .any(|w| w.contains("rate limiting")));
 }
