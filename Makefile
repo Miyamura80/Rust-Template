@@ -169,16 +169,20 @@ test_flaky: ## Repeat fast tests to detect flaky tests
 ### Code Quality
 .PHONY: fmt lint knip audit link-check file_len_check import_lint check_ai_writing sync-agent-config lint_immutable_refs ci
 
+# Pinned (keep equal to package.json): a bare `bunx @biomejs/biome` fetches the
+# latest release when node_modules is absent, and newer rules reformat files.
+BIOME := bunx @biomejs/biome@2.4.5
+
 fmt: ## Format code with Biome and rustfmt
 	@echo "$(YELLOW)✨ Formatting and linting with Biome...$(RESET)"
-	bunx @biomejs/biome check --write --unsafe .
+	$(BIOME) check --write --unsafe .
 	@echo "$(YELLOW)✨ Formatting Rust code...$(RESET)"
 	cargo fmt --all
 	@echo "$(GREEN)✅ Formatting completed.$(RESET)"
 
 lint: ## Lint code with Biome and Clippy
 	@echo "$(YELLOW)🔍 Checking with Biome...$(RESET)"
-	bunx @biomejs/biome check .
+	$(BIOME) check .
 	@echo "$(YELLOW)🔍 Linting Rust code with Clippy...$(RESET)"
 	cargo clippy --workspace --all-targets -- -D warnings
 	@echo "$(GREEN)✅ Linting completed.$(RESET)"
@@ -192,6 +196,7 @@ knip: ## Find unused files, dependencies, and exports
 audit: ## Audit dependencies for vulnerabilities
 	@echo "$(YELLOW)🔍 Auditing frontend dependencies...$(RESET)"
 	bun audit
+	@for d in $(APPS); do echo "$(YELLOW)🔍 $$d$(RESET)"; (cd $$d && bun audit) || exit 1; done
 	@echo "$(YELLOW)🔍 Auditing Rust dependencies...$(RESET)"
 	@if command -v cargo-deny > /dev/null 2>&1; then \
 		cargo deny check; \

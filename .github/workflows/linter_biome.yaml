@@ -17,6 +17,6 @@ jobs:
       - name: Install dependencies
         run: bun install
       - name: Run Biome
-        run: bunx @biomejs/biome check .
+        run: bunx @biomejs/biome@2.4.5 check .
       - name: Run file length check
         run: bun run scripts/check_file_length.ts
