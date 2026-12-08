@@ -123,8 +123,43 @@ fn check_production_safety() -> Check {
     Check::new("production_safety", CheckStatus::Pass, "CORS allowlist set")
 }
 
-async fn run_checks(_cx: &Ctx<'_>) -> Vec<Check> {
-    vec![check_config(), check_llm_key(), check_production_safety()]
+async fn check_database(cx: &Ctx<'_>) -> Check {
+    let configured = app_config::try_get_config()
+        .ok()
+        .and_then(|c| c.database.url().map(|_| ()))
+        .is_some();
+    match (cx.caps().db(), configured) {
+        (Some(db), _) => match db.ping().await {
+            Ok(()) => Check::new("database", CheckStatus::Pass, "connected"),
+            Err(e) => {
+                tracing::warn!(error = %e, "doctor: database ping failed");
+                Check::new(
+                    "database",
+                    CheckStatus::Fail,
+                    "configured but not reachable",
+                )
+            }
+        },
+        (None, true) => Check::new(
+            "database",
+            CheckStatus::Warn,
+            "database.url is set but this process has no connection",
+        ),
+        (None, false) => Check::new(
+            "database",
+            CheckStatus::Warn,
+            "no database; set database.url (mutating HTTP calls need it for idempotency)",
+        ),
+    }
+}
+
+async fn run_checks(cx: &Ctx<'_>) -> Vec<Check> {
+    vec![
+        check_config(),
+        check_database(cx).await,
+        check_llm_key(),
+        check_production_safety(),
+    ]
 }
 
 #[async_trait]
@@ -137,7 +172,7 @@ impl Command for Doctor {
     }
 
     fn description(&self) -> &'static str {
-        "Check that this deployment is configured correctly (config, API keys, production safety)"
+        "Check that this deployment is configured correctly (config, database, API keys, production safety)"
     }
 
     async fn run(&self, _: DoctorInput, cx: &Ctx<'_>) -> Result<DoctorOutput, CommandError> {
@@ -170,5 +205,13 @@ mod tests {
         let config = out.checks.iter().find(|c| c.name == "config").unwrap();
         assert_eq!(config.status, CheckStatus::Pass);
         assert!(!out.has_failures);
+    }
+
+    #[tokio::test]
+    async fn doctor_pings_the_database() {
+        let caps = AppContext::default().with_db(crate::Db::in_memory().await.unwrap());
+        let out = Doctor.run(DoctorInput {}, &Ctx::new(&caps)).await.unwrap();
+        let db = out.checks.iter().find(|c| c.name == "database").unwrap();
+        assert_eq!(db.status, CheckStatus::Pass);
     }
 }

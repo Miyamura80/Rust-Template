@@ -11,14 +11,40 @@
 //! Configuration is read through [`app_config::get_config`], the same way
 //! MCP-Template services read `global_config`.
 
+use crate::db::{Db, DbError};
+use crate::error::CommandError;
 use crate::types::new_run_id;
 use serde::Serialize;
 use std::time::Instant;
 
-/// Shared capabilities. [`AppContext::default`] wires the real ones; the
-/// builder methods are the seam for injecting fakes in tests.
+/// Shared capabilities. [`AppContext::default`] has none (no database), which
+/// suits pure commands and tests; [`AppContext::from_config`] wires the real
+/// ones; the `with_*` builders inject fakes.
 #[derive(Default)]
-pub struct AppContext {}
+pub struct AppContext {
+    db: Option<Db>,
+}
+
+impl AppContext {
+    /// Connect everything `cfg` configures. Fails only when a configured
+    /// dependency is unreachable; an unset one is simply absent.
+    pub async fn from_config(cfg: &app_config::AppConfig) -> Result<Self, DbError> {
+        let mut caps = Self::default();
+        if let Some(url) = cfg.database.url() {
+            caps.db = Some(Db::connect(url, cfg.database.max_connections).await?);
+        }
+        Ok(caps)
+    }
+
+    pub fn with_db(mut self, db: Db) -> Self {
+        self.db = Some(db);
+        self
+    }
+
+    pub fn db(&self) -> Option<&Db> {
+        self.db.as_ref()
+    }
+}
 
 /// Who is calling. Set by the transport's auth layer; `None` when auth is
 /// disabled (local dev, the CLI).
@@ -72,5 +98,14 @@ impl<'a> Ctx<'a> {
     /// The shared capability bundle.
     pub fn caps(&self) -> &AppContext {
         self.caps
+    }
+
+    /// The database, or a `DependencyMissing` error naming the config key.
+    pub fn db(&self) -> Result<&Db, CommandError> {
+        self.caps.db().ok_or_else(|| {
+            CommandError::DependencyMissing(
+                "no database is configured; set database.url (APP__DATABASE__URL)".into(),
+            )
+        })
     }
 }

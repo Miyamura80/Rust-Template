@@ -1,5 +1,6 @@
 //! Route handlers for `/healthz` and `/api/v1`.
 
+use super::idempotency::run_idempotent;
 use super::problem::{incoming_run_id, insert_run_id, problem, status_for};
 use super::AppState;
 use axum::{
@@ -7,10 +8,10 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use engine::types::ErrorCode;
-use engine::Ctx;
+use engine::{Ctx, Identity};
 use serde_json::{json, Value};
 
 pub(super) async fn healthz() -> impl IntoResponse {
@@ -28,23 +29,28 @@ pub(super) async fn list_commands(State(st): State<AppState>) -> impl IntoRespon
     Json(schemas)
 }
 
-/// Run a command. Body = `Input` JSON; response = bare `Output`.
+/// Run a command. Body = `Input` JSON; response = bare `Output`. Mutating
+/// commands go through the `Idempotency-Key` path.
 pub(super) async fn run_command(
     State(st): State<AppState>,
     Path(name): Path<String>,
+    identity: Option<Extension<Identity>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     // Only API-exposed commands are reachable over HTTP; anything else - unknown
     // or CLI-only - is a 404 with no distinction (don't leak the CLI surface).
-    if !matches!(st.registry.schema(&name), Some(s) if s.expose.api) {
-        return problem(
-            StatusCode::NOT_FOUND,
-            ErrorCode::InvalidInput,
-            format!("unknown command: {name}"),
-            None,
-        );
-    }
+    let schema = match st.registry.schema(&name) {
+        Some(s) if s.expose.api => s,
+        _ => {
+            return problem(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                format!("unknown command: {name}"),
+                None,
+            )
+        }
+    };
 
     let args: Value = if body.is_empty() {
         Value::Null
@@ -63,11 +69,15 @@ pub(super) async fn run_command(
     };
 
     // Honor an inbound run/trace id if provided, else mint a fresh one.
-    let mut cx = Ctx::new(&st.caps);
+    let mut cx = Ctx::new(&st.caps).with_identity(identity.map(|Extension(i)| i));
     if let Some(id) = incoming_run_id(&headers) {
         cx = cx.with_request_id(id);
     }
     let run_id = cx.request_id.clone();
+
+    if schema.mutating {
+        return run_idempotent(&st, &name, args, &cx, &headers).await;
+    }
 
     match st.registry.call(&name, args, &cx).await {
         Ok(value) => {

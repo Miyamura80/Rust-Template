@@ -43,6 +43,7 @@ use serde_json::Value;
 mod config;
 mod doctor;
 mod greet;
+mod notes;
 mod ping;
 mod registry;
 

@@ -9,6 +9,7 @@
 //! feature, the MCP streamable-HTTP service is nested at `/mcp`.
 
 mod handlers;
+mod idempotency;
 mod problem;
 
 use handlers::{get_config, healthz, list_commands, run_command};
@@ -198,3 +199,5 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_idempotency;

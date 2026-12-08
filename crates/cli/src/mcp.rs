@@ -30,7 +30,7 @@ pub fn options() -> (app_mcp::McpOptions, app_mcp::HttpOptions) {
 pub async fn run() {
     use std::sync::Arc;
     let (options, _) = options();
-    let caps = Arc::new(engine::AppContext::default());
+    let caps = Arc::new(crate::load_caps(false).await);
     let registry = Arc::new(engine::CommandRegistry::new());
     if let Err(e) = app_mcp::serve_stdio(caps, registry, options).await {
         eprintln!("error: mcp stdio server failed: {e}");

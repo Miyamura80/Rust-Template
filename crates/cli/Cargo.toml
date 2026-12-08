@@ -16,17 +16,16 @@ path = "src/main.rs"
 default = ["cli", "http-api", "mcp"]
 # CLI subcommands (list / call).
 cli = []
-# The axum HTTP API (`appctl serve`) and its tower middleware stack. `app-config`
-# is only read by the HTTP server, so a `cli-only` prune drops it too.
-http-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:app-config"]
+# The axum HTTP API (`appctl serve`) and its tower middleware stack.
+http-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:sqlx"]
 # The MCP transport: `appctl mcp` (stdio), plus `/mcp` on `appctl serve` when
 # `http-api` is also on.
-mcp = ["dep:app-mcp", "dep:app-config"]
+mcp = ["dep:app-mcp"]
 
 [dependencies]
 engine = { path = "../engine" }
 app-mcp = { path = "../mcp", optional = true }
-app-config = { path = "../config", optional = true }
+app-config = { path = "../config" }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
@@ -39,6 +38,7 @@ tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "request
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v4"] }
+sqlx = { version = "0.9", default-features = false, optional = true }
 dialoguer = "0.12.0"
 walkdir = "2"
 toml_edit = "0.22"

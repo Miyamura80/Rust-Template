@@ -18,7 +18,7 @@ mod scaffold;
 use clap::{Parser, Subcommand};
 
 #[cfg(any(feature = "cli", feature = "http-api"))]
-use engine::{AppContext, CommandRegistry};
+use engine::CommandRegistry;
 
 // CLI definition
 
@@ -77,6 +77,41 @@ enum Commands {
     },
 }
 
+/// Build the shared capabilities from config. `strict` (the server) exits
+/// when a configured dependency is unreachable; otherwise (one-shot CLI calls,
+/// stdio MCP) it warns and continues without it, so commands that do not need
+/// the database still work.
+#[cfg(any(feature = "cli", feature = "http-api", feature = "mcp"))]
+pub(crate) async fn load_caps(strict: bool) -> engine::AppContext {
+    let cfg = match app_config::try_get_config() {
+        Ok(c) => c,
+        Err(e) if !strict => {
+            eprintln!("warning: configuration failed to load ({e}); running without a database");
+            return engine::AppContext::default();
+        }
+        Err(e) => {
+            eprintln!("error: failed to load configuration: {e}");
+            eprintln!(
+                "hint: ensure global_config.yaml exists, or set APP_CONFIG_PATH \
+                 to point at your config file."
+            );
+            std::process::exit(1);
+        }
+    };
+    match engine::AppContext::from_config(cfg).await {
+        Ok(caps) => caps,
+        Err(e) if strict => {
+            eprintln!("error: {e}");
+            eprintln!("hint: check database.url (APP__DATABASE__URL), or set it empty to run without a database.");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("warning: {e}; continuing without a database");
+            engine::AppContext::default()
+        }
+    }
+}
+
 // Main
 
 #[tokio::main]
@@ -110,12 +145,12 @@ async fn main() {
         Commands::List { json } => call::cmd_list(&CommandRegistry::new(), json),
         #[cfg(feature = "cli")]
         Commands::Call { cmd, args, timeout } => {
-            let caps = AppContext::default();
+            let caps = load_caps(false).await;
             call::cmd_call(&caps, &CommandRegistry::new(), &cmd, &args, timeout).await
         }
         #[cfg(feature = "http-api")]
         Commands::Serve { host, port } => {
-            let ctx = AppContext::default();
+            let ctx = load_caps(true).await;
             let registry = CommandRegistry::new();
             let config = match app_config::try_get_config() {
                 Ok(c) => c,

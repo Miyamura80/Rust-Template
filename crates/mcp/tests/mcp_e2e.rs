@@ -226,3 +226,42 @@ async fn foreign_host_header_is_rejected() {
     let resp = app().oneshot(req).await.unwrap();
     assert!(resp.status().is_client_error(), "{}", resp.status());
 }
+
+/// `tools/list` names over a fresh session at `uri`.
+async fn tool_names(uri: &str) -> Vec<Value> {
+    let app = app();
+    let session = initialize(&app).await;
+    let resp = app
+        .clone()
+        .oneshot(post(
+            uri,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+            &[
+                ("mcp-session-id", &session),
+                ("mcp-protocol-version", "2025-11-25"),
+            ],
+        ))
+        .await
+        .unwrap();
+    rpc_body(resp).await["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn dangerous_tools_are_flagged_and_filterable() {
+    let all = tool_names("/mcp").await;
+    let delete = all
+        .iter()
+        .find(|t| t["name"] == "note_delete")
+        .expect("note_delete listed by default");
+    assert_eq!(delete["annotations"]["destructiveHint"], true);
+    let create = all.iter().find(|t| t["name"] == "note_create").unwrap();
+    assert_eq!(create["annotations"]["readOnlyHint"], false);
+    assert_eq!(create["annotations"]["idempotentHint"], false);
+
+    let safe = tool_names("/mcp?dangerous_tools=false").await;
+    assert!(safe.iter().all(|t| t["name"] != "note_delete"));
+    assert!(safe.iter().any(|t| t["name"] == "note_create"));
+}

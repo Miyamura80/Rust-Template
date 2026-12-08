@@ -30,6 +30,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub mcp: McpConfig,
     #[serde(default)]
+    pub database: DatabaseConfig,
+    #[serde(default)]
     pub features: HashMap<String, bool>,
 
     // Secret credentials - never serialized (`skip_serializing` = the security
@@ -121,6 +123,39 @@ impl Default for ServerConfig {
             request_timeout_secs: None,
             cors_allow_origins: Vec::new(),
         }
+    }
+}
+
+/// Database settings. SQLite or Postgres, picked by the URL scheme.
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct DatabaseConfig {
+    /// `sqlite://data/app.db?mode=rwc`, `sqlite::memory:` or
+    /// `postgres://user:pass@host/db`. Empty disables the database. Never
+    /// serialized: a Postgres URL usually carries a password. Override with
+    /// `APP__DATABASE__URL`.
+    #[serde(default, skip_serializing)]
+    pub url: Option<String>,
+    #[serde(default = "default_max_connections")]
+    pub max_connections: u32,
+}
+
+fn default_max_connections() -> u32 {
+    5
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            url: None,
+            max_connections: default_max_connections(),
+        }
+    }
+}
+
+impl DatabaseConfig {
+    /// The configured URL, or `None` when unset or blank.
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
     }
 }
 

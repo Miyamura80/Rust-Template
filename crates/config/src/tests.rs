@@ -165,6 +165,10 @@ fn test_frontend_config_sanitization() {
         },
         server: ServerConfig::default(),
         mcp: McpConfig::default(),
+        database: DatabaseConfig {
+            url: Some("postgres://user:hunter2@db/app".into()),
+            max_connections: 5,
+        },
         features: HashMap::new(),
         openai_api_key: Some("secret-key".to_string()),
         anthropic_api_key: None,
@@ -197,6 +201,7 @@ fn test_frontend_config_sanitization() {
         "secret-perplexity",
         "secret-gemini",
         "api_key",
+        "hunter2",
     ] {
         assert!(
             !full_json.contains(leaked),

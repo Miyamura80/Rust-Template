@@ -18,6 +18,16 @@ server:
   cors_allow_origins: []
 
 ########################################################
+# Database (SQLite or Postgres, by URL scheme)
+########################################################
+database:
+  # Relative SQLite paths resolve against the working directory; the parent
+  # directory is created. Production: APP__DATABASE__URL=postgres://...
+  # Empty disables the database (mutating HTTP calls then return 503).
+  url: "sqlite://data/app.db?mode=rwc"
+  max_connections: 5
+
+########################################################
 # MCP (/mcp on appctl serve, and appctl mcp over stdio)
 ########################################################
 mcp:

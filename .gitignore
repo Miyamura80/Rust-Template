@@ -29,3 +29,6 @@ opencode.json
 
 # Agent session files
 .claude/scheduled_tasks.lock
+
+# Local SQLite database (database.url default)
+data/
