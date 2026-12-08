@@ -14,15 +14,20 @@ pub fn options() -> (app_mcp::McpOptions, app_mcp::HttpOptions) {
         .ok()
         .map(|c| c.mcp.clone())
         .unwrap_or_default();
+    let defaults = app_mcp::McpOptions::default();
+    // Unset key: the MCP crate's random per-process key.
+    let request_state_key = cfg.request_state_key().map(<[u8]>::to_vec);
     let mcp = app_mcp::McpOptions {
         name: env!("CARGO_PKG_NAME").into(),
         version: env!("CARGO_PKG_VERSION").into(),
         instructions: cfg.instructions,
         enhancers: !cfg.disable_enhancers,
         apps: !cfg.disable_apps,
-        // `requestState` key and TTL: defaults (random per-process key) until
-        // `mcp.request_state_key` exists in app-config.
-        ..app_mcp::McpOptions::default()
+        request_state_key,
+        request_state_ttl: cfg
+            .request_state_ttl_secs
+            .filter(|&s| s > 0)
+            .map_or(defaults.request_state_ttl, std::time::Duration::from_secs),
     };
     let http = app_mcp::HttpOptions {
         allowed_hosts: cfg.allowed_hosts,

@@ -168,6 +168,9 @@ impl AppConfig {
         if !self.rate_limit.enabled {
             warnings.push("rate limiting is disabled; unset rate_limit.enabled");
         }
+        if self.mcp.request_state_key().is_some_and(|k| k.len() < 32) {
+            warnings.push("mcp.request_state_key is shorter than 32 bytes and will be ignored");
+        }
         if self.server.cors_allow_origins.is_empty() {
             warnings.push("CORS is permissive (any origin); set server.cors_allow_origins");
         }
@@ -228,6 +231,27 @@ pub struct McpConfig {
     /// them badly).
     #[serde(default)]
     pub disable_apps: bool,
+    /// HMAC key (32+ bytes) sealing the `requestState` of 2026-07-28
+    /// elicitation rounds. Unset = random per process, so a pending question
+    /// does not survive a restart or move between replicas; set the same key
+    /// on every replica. Secret: never serialized. `APP__MCP__REQUEST_STATE_KEY`.
+    #[serde(default, skip_serializing)]
+    pub request_state_key: Option<String>,
+    /// How long the user has to answer a question asked in rounds (`None`
+    /// = the MCP crate's default, 10 minutes).
+    #[serde(default)]
+    pub request_state_ttl_secs: Option<u64>,
+}
+
+impl McpConfig {
+    /// The configured `requestState` key, or `None` when unset or blank.
+    pub fn request_state_key(&self) -> Option<&[u8]> {
+        self.request_state_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::as_bytes)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]

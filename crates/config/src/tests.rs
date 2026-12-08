@@ -195,6 +195,7 @@ fn test_frontend_config_sanitization() {
     config.groq_api_key = Some("secret-groq".into());
     config.perplexity_api_key = Some("secret-perplexity".into());
     config.gemini_api_key = Some("secret-gemini".into());
+    config.mcp.request_state_key = Some("secret-request-state-key".into());
 
     let full_json = serde_json::to_string(&config).unwrap();
     for leaked in [
@@ -205,6 +206,8 @@ fn test_frontend_config_sanitization() {
         "secret-gemini",
         "api_key",
         "hunter2",
+        "secret-request-state-key",
+        "request_state_key",
     ] {
         assert!(
             !full_json.contains(leaked),
@@ -281,4 +284,26 @@ fn oauth_is_off_by_default_and_env_configurable() {
     assert_eq!(cfg.oauth.issuer, "https://auth.example.com");
     assert_eq!(cfg.oauth.resource, "https://api.example.com/mcp");
     assert_eq!(cfg.oauth.scopes_supported, vec!["a:read", "a:write"]);
+}
+
+#[test]
+#[serial]
+fn mcp_request_state_key_from_env() {
+    let cfg = load_config().expect("Should load config");
+    assert!(cfg.mcp.request_state_key().is_none());
+    assert!(cfg.mcp.request_state_ttl_secs.is_none());
+    let _k = EnvGuard::new(
+        "APP__MCP__REQUEST_STATE_KEY",
+        "0123456789abcdef0123456789abcdef",
+    );
+    let _t = EnvGuard::new("APP__MCP__REQUEST_STATE_TTL_SECS", "120");
+    let mut cfg = load_config().expect("Should load config");
+    assert_eq!(cfg.mcp.request_state_key().map(<[u8]>::len), Some(32));
+    assert_eq!(cfg.mcp.request_state_ttl_secs, Some(120));
+    cfg.dev_env = "prod".into();
+    cfg.mcp.request_state_key = Some("short".into());
+    assert!(cfg
+        .production_warnings()
+        .iter()
+        .any(|w| w.contains("request_state_key")));
 }
