@@ -58,6 +58,10 @@ pub(crate) struct ResourceServer {
     metadata_paths: Vec<String>,
     metadata: Value,
     scope_map: HashMap<String, String>,
+    /// What the challenges ask for: an authorization-server scope that maps
+    /// to `services:read` / `services:execute`, else the template name.
+    read_scope: String,
+    execute_scope: String,
     allow_sk_keys: bool,
     leeway: u64,
     jwks: jwks::JwksCache,
@@ -86,6 +90,14 @@ impl ResourceServer {
         if !cfg.enabled {
             return Ok(None);
         }
+        if let Some(u) = cfg
+            .jwks_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            check_url("oauth.jwks_url", u)?;
+        }
         let jwks = jwks::JwksCache::new(
             cfg.jwks_url.as_deref(),
             cfg.issuer.trim(),
@@ -105,7 +117,9 @@ impl ResourceServer {
     fn build(cfg: &OAuthConfig, jwks: jwks::JwksCache) -> Result<Self, String> {
         let issuer = cfg.issuer.trim().to_owned();
         check_url("oauth.issuer", &issuer)?;
-        let resource = cfg.resource.trim().trim_end_matches('/').to_owned();
+        // The resource identifier stays exactly as configured: clients compare
+        // it with the URL they called, and it is the JWT audience.
+        let resource = cfg.resource.trim().to_owned();
         let uri = check_url("oauth.resource", &resource)?;
         let scheme = uri.scheme_str().unwrap_or("https");
         let authority = uri.authority().map(|a| a.as_str()).unwrap_or_default();
@@ -134,6 +148,8 @@ impl ResourceServer {
             metadata_paths,
             metadata,
             scope_map: cfg.scope_map.clone(),
+            read_scope: advertised(cfg, SERVICES_READ),
+            execute_scope: advertised(cfg, SERVICES_EXECUTE),
             allow_sk_keys: cfg.allow_sk_keys,
             leeway: cfg.leeway_secs,
             jwks,
@@ -224,7 +240,7 @@ impl ResourceServer {
     pub(crate) fn challenge_401(&self, invalid: Option<&str>) -> HeaderValue {
         let mut params = vec![
             ("resource_metadata", self.metadata_url.as_str()),
-            ("scope", SERVICES_READ),
+            ("scope", self.read_scope.as_str()),
         ];
         if let Some(desc) = invalid {
             params.push(("error", "invalid_token"));
@@ -234,7 +250,14 @@ impl ResourceServer {
     }
 
     /// `WWW-Authenticate` for a 403 `insufficient_scope`.
+    /// `scope` is the template scope needed; the challenge names the
+    /// authorization-server scope that grants it.
     pub(crate) fn challenge_403(&self, scope: &str, desc: &str) -> HeaderValue {
+        let scope = match scope {
+            SERVICES_READ => self.read_scope.as_str(),
+            SERVICES_EXECUTE => self.execute_scope.as_str(),
+            other => other,
+        };
         bearer(&[
             ("error", "insufficient_scope"),
             ("scope", scope),
@@ -242,6 +265,22 @@ impl ResourceServer {
             ("error_description", desc),
         ])
     }
+}
+
+/// The authorization-server scope a client should request for `template`.
+/// A `scope_map` entry that maps to it wins (the advertised one first, else
+/// the alphabetically first), since an issuer with its own scope names may not
+/// know the template names; with no such entry, the template name itself.
+fn advertised(cfg: &OAuthConfig, template: &str) -> String {
+    let maps = |s: &String| cfg.scope_map.get(s).is_some_and(|m| m == template);
+    if let Some(s) = cfg.scopes_supported.iter().find(|s| maps(s)) {
+        return s.clone();
+    }
+    let mut mapped: Vec<&String> = cfg.scope_map.keys().filter(|s| maps(s)).collect();
+    mapped.sort();
+    mapped
+        .first()
+        .map_or_else(|| template.to_owned(), |s| (*s).clone())
 }
 
 /// `Bearer k="v", ...` with quoted-string values (RFC 6750 section 3).

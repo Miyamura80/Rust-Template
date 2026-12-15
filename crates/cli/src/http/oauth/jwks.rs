@@ -3,7 +3,9 @@
 //! `jwks_cache_secs`, and refetched early when a token names an unknown `kid`
 //! (key rotation), at most once per [`MIN_REFETCH`].
 
-use jsonwebtoken::jwk::{Jwk, JwkSet, KeyAlgorithm, PublicKeyUse};
+use jsonwebtoken::jwk::{
+    AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, PublicKeyUse,
+};
 use jsonwebtoken::{Algorithm, DecodingKey};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -36,8 +38,6 @@ struct State {
     fetched_at: Option<Instant>,
     /// Last fetch attempt, successful or not (the [`MIN_REFETCH`] clock).
     last_attempt: Option<Instant>,
-    /// Resolved `jwks_uri` once discovery succeeded.
-    url: Option<String>,
 }
 
 pub(crate) struct JwksCache {
@@ -63,8 +63,19 @@ impl JwksCache {
 
     fn build(source: Source, ttl: Duration, set: Option<JwkSet>) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
+        // Signing keys are trusted, so never follow a redirect off TLS.
+        let policy = reqwest::redirect::Policy::custom(|a| {
+            if a.previous().len() >= 5 {
+                a.error("too many redirects")
+            } else if secure(a.url()) {
+                a.follow()
+            } else {
+                a.error("redirect to a non-https URL")
+            }
+        });
         let http = reqwest::Client::builder()
             .timeout(FETCH_TIMEOUT)
+            .redirect(policy)
             .build()
             .unwrap_or_default();
         Self {
@@ -75,7 +86,6 @@ impl JwksCache {
                 fetched_at: set.as_ref().map(|_| Instant::now()),
                 last_attempt: None,
                 set,
-                url: None,
             }),
         }
     }
@@ -119,16 +129,16 @@ impl JwksCache {
         }
     }
 
-    async fn fetch(&self, st: &mut State) -> Result<JwkSet, String> {
-        let url = match (&self.source, &st.url) {
+    /// A discovered `jwks_uri` is looked up again on every fetch (at most
+    /// once per TTL or [`MIN_REFETCH`]), so an issuer that moves its keys is
+    /// followed without a restart.
+    #[cfg_attr(not(test), allow(unused_variables))]
+    async fn fetch(&self, st: &State) -> Result<JwkSet, String> {
+        let url = match &self.source {
             #[cfg(test)]
-            (Source::Static, _) => return st.set.clone().ok_or("no static JWKS".to_owned()),
-            (Source::Url(u), _) | (Source::Discover(_), Some(u)) => u.clone(),
-            (Source::Discover(issuer), None) => {
-                let u = self.discover(issuer).await?;
-                st.url = Some(u.clone());
-                u
-            }
+            Source::Static => return st.set.clone().ok_or("no static JWKS".to_owned()),
+            Source::Url(u) => u.clone(),
+            Source::Discover(issuer) => self.discover(issuer).await?,
         };
         self.get_json::<JwkSet>(&url).await
     }
@@ -148,7 +158,11 @@ impl JwksCache {
                 Ok(m) if m.issuer != issuer => {
                     return Err(format!("{url} names issuer {:?}", m.issuer));
                 }
-                Ok(m) => return m.jwks_uri.ok_or_else(|| format!("{url} has no jwks_uri")),
+                // RFC 8414 lets a document omit jwks_uri; try the next one.
+                Ok(Meta { jwks_uri: None, .. }) => last = format!("{url} has no jwks_uri"),
+                Ok(Meta {
+                    jwks_uri: Some(u), ..
+                }) => return Ok(u),
                 Err(e) => last = e,
             }
         }
@@ -156,6 +170,10 @@ impl JwksCache {
     }
 
     async fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, String> {
+        let parsed = reqwest::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
+        if !secure(&parsed) {
+            return Err(format!("{url}: signing keys are only fetched over https"));
+        }
         let resp = self
             .http
             .get(url)
@@ -168,6 +186,18 @@ impl JwksCache {
         resp.json::<T>()
             .await
             .map_err(|e| format!("GET {url}: bad JSON: {e}"))
+    }
+}
+
+/// https, or plain http to a loopback host (local dev and tests).
+fn secure(url: &reqwest::Url) -> bool {
+    match url.scheme() {
+        "https" => true,
+        "http" => matches!(
+            url.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+        ),
+        _ => false,
     }
 }
 
@@ -205,6 +235,7 @@ fn select(
 ) -> Option<Result<DecodingKey, KeyError>> {
     let fits = |k: &&Jwk| {
         !matches!(k.common.public_key_use, Some(PublicKeyUse::Encryption))
+            && key_type_matches(&k.algorithm, alg)
             && k.common
                 .key_algorithm
                 .is_none_or(|ka| key_alg_matches(ka, alg))
@@ -221,6 +252,26 @@ fn select(
         }
     };
     Some(DecodingKey::from_jwk(jwk).map_err(|_| KeyError::Unknown))
+}
+
+/// Whether a key of this type (and curve) can verify `alg` at all, so a
+/// `kid`-less token is not refused as ambiguous over keys that never fit.
+fn key_type_matches(params: &AlgorithmParameters, alg: Algorithm) -> bool {
+    use Algorithm as A;
+    match params {
+        AlgorithmParameters::RSA(_) => matches!(
+            alg,
+            A::RS256 | A::RS384 | A::RS512 | A::PS256 | A::PS384 | A::PS512
+        ),
+        AlgorithmParameters::EllipticCurve(p) => matches!(
+            (&p.curve, alg),
+            (EllipticCurve::P256, A::ES256) | (EllipticCurve::P384, A::ES384)
+        ),
+        AlgorithmParameters::OctetKeyPair(p) => {
+            matches!((&p.curve, alg), (EllipticCurve::Ed25519, A::EdDSA))
+        }
+        _ => false,
+    }
 }
 
 fn key_alg_matches(ka: KeyAlgorithm, alg: Algorithm) -> bool {
@@ -240,7 +291,66 @@ fn key_alg_matches(ka: KeyAlgorithm, alg: Algorithm) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::metadata_urls;
+    use super::*;
+
+    fn jwk(json: serde_json::Value) -> Jwk {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn a_kidless_token_skips_keys_of_another_type() {
+        let rsa = jwk(serde_json::json!({
+            "kty": "RSA", "use": "sig",
+            "n": "sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1WlUzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDprecbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBIY2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw",
+            "e": "AQAB"
+        }));
+        let ec = jwk(serde_json::json!({
+            "kty": "EC", "crv": "P-256", "use": "sig",
+            "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+            "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+        }));
+        let set = JwkSet {
+            keys: vec![rsa, ec],
+        };
+        assert!(matches!(select(&set, None, Algorithm::ES256), Some(Ok(_))));
+        assert!(matches!(select(&set, None, Algorithm::RS256), Some(Ok(_))));
+        assert!(select(&set, None, Algorithm::ES384).is_none());
+    }
+
+    #[tokio::test]
+    async fn discovery_moves_on_when_a_document_has_no_jwks_uri() {
+        use axum::{routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let (i1, i2) = (issuer.clone(), issuer.clone());
+        let app = Router::new()
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(move || async move { Json(serde_json::json!({ "issuer": i1 })) }),
+            )
+            .route(
+                "/.well-known/openid-configuration",
+                get(move || async move {
+                    Json(serde_json::json!({ "issuer": i2, "jwks_uri": format!("{i2}/keys") }))
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cache = JwksCache::new(None, &issuer, Duration::from_secs(60));
+        assert_eq!(
+            cache.discover(&issuer).await.unwrap(),
+            format!("{issuer}/keys")
+        );
+    }
+
+    #[test]
+    fn only_tls_or_loopback_urls_are_fetched() {
+        let ok = |u: &str| secure(&reqwest::Url::parse(u).unwrap());
+        assert!(ok("https://auth.example.com/jwks"));
+        assert!(ok("http://localhost:8080/jwks"));
+        assert!(ok("http://127.0.0.1/jwks"));
+        assert!(!ok("http://auth.example.com/jwks"));
+        assert!(!ok("file:///etc/jwks.json"));
+    }
 
     #[test]
     fn metadata_locations_follow_rfc8414_path_insertion() {

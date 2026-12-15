@@ -52,7 +52,7 @@ fn metadata_document_and_locations() {
     assert_eq!(
         r.metadata(),
         &json!({
-            "resource": "https://api.example.com/mcp",
+            "resource": "https://api.example.com/mcp/",
             "authorization_servers": ["https://auth.example.com"],
             "scopes_supported": ["services:read", "services:execute"],
             "bearer_methods_supported": ["header"],
@@ -114,4 +114,54 @@ fn scopes_map_onto_the_template_scopes() {
         vec!["services:read"]
     );
     assert!(r.map_scopes(&None, &None).is_empty());
+}
+
+#[test]
+fn challenges_name_the_authorization_servers_scopes() {
+    let mut c = cfg("https://api.example.com/mcp");
+    c.scope_map
+        .insert("mcp:read".into(), "services:read".into());
+    c.scope_map
+        .insert("mcp:write".into(), "services:execute".into());
+    c.scope_map
+        .insert("api:all".into(), "services:execute".into());
+    c.scopes_supported = vec!["mcp:read".into(), "mcp:write".into()];
+    let r = rs(&c);
+    let first = r.challenge_401(None);
+    assert!(
+        first.to_str().unwrap().contains("scope=\"mcp:read\""),
+        "{first:?}"
+    );
+    let step_up = r.challenge_403("services:execute", "x");
+    // The advertised mapping wins over the alphabetically first one.
+    assert!(
+        step_up.to_str().unwrap().contains("scope=\"mcp:write\""),
+        "{step_up:?}"
+    );
+    // Unadvertised mappings still beat the template name.
+    c.scopes_supported.clear();
+    let r = rs(&c);
+    let step_up = r.challenge_403("services:execute", "x");
+    assert!(
+        step_up.to_str().unwrap().contains("scope=\"api:all\""),
+        "{step_up:?}"
+    );
+}
+
+#[test]
+fn a_trailing_slash_resource_is_kept_verbatim() {
+    let r = rs(&cfg("https://api.example.com/mcp/"));
+    assert_eq!(r.metadata()["resource"], "https://api.example.com/mcp/");
+    assert_eq!(r.resource, "https://api.example.com/mcp/");
+}
+
+#[test]
+fn a_plain_http_jwks_url_is_refused() {
+    let mut c = cfg("https://api.example.com/mcp");
+    c.enabled = true;
+    c.jwks_url = Some("http://auth.example.com/jwks".into());
+    let err = ResourceServer::from_config(&c).err().expect("rejected");
+    assert!(err.contains("oauth.jwks_url"), "{err}");
+    c.jwks_url = Some("http://localhost:9000/jwks".into());
+    assert!(ResourceServer::from_config(&c).is_ok());
 }

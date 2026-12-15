@@ -40,8 +40,11 @@ oauth:
 Every scalar has an `APP__OAUTH__*` env override (`APP__OAUTH__ENABLED=true`,
 `APP__OAUTH__ISSUER=...`, `APP__OAUTH__RESOURCE=...`); the two lists take a
 comma-separated value (`APP__OAUTH__SCOPES_SUPPORTED=a,b`). `scope_map` is
-YAML only. `issuer` and `resource` must be `https` URLs without a query or
-fragment (plain `http` is allowed for `localhost`). When OAuth is off, nothing
+YAML only. `issuer`, `resource` and `jwks_url` must be `https` URLs without a
+query or fragment (plain `http` is allowed for `localhost`); a discovered
+`jwks_uri` and any redirect are held to the same rule. `resource` is used
+exactly as written, trailing slash included, so set it to the URL clients
+call. When OAuth is off, nothing
 on this page applies and behaviour is exactly as before.
 
 ## Discovery: Protected Resource Metadata
@@ -96,7 +99,10 @@ Each bearer value that does not start with `sk_` is validated as a JWT:
   caller's identity. API-key `user_id`s and OAuth `sub`s share one namespace,
   so an API key created for a user's `sub` sees the same data.
 - **Discovery**: with no `jwks_url`, the `jwks_uri` comes from the issuer's
-  RFC 8414 metadata (or OpenID configuration), whose `issuer` must match.
+  RFC 8414 metadata (or OpenID configuration), whose `issuer` must match. A
+  document without `jwks_uri` falls through to the next location, and the
+  lookup is repeated on every refetch, so an issuer that moves its keys is
+  followed without a restart.
 
 ## Scopes
 
@@ -114,6 +120,13 @@ challenge:
 HTTP/1.1 403 Forbidden
 WWW-Authenticate: Bearer error="insufficient_scope", scope="services:execute", resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp", error_description="this request needs the services:execute scope"
 ```
+
+With a `scope_map`, both challenges name the authorization server's scope
+instead: the first entry of `scopes_supported` that maps to the needed
+permission, else the alphabetically first `scope_map` key that does. With
+`{"mcp:write": "services:execute"}` the 403 above asks for `mcp:write`.
+Cross-origin browser clients can read `WWW-Authenticate` (and `Retry-After`)
+when `server.cors_allow_origins` is set.
 
 API keys on `/mcp` keep the existing behaviour: a missing scope is reported
 as a tool error inside the MCP result.

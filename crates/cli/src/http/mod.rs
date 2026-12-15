@@ -120,6 +120,8 @@ fn cors_layer(origins: &[String]) -> CorsLayer {
         .allow_origin(allowed)
         .allow_methods(Any)
         .allow_headers(Any)
+        // Browser clients need the OAuth challenge and the rate-limit wait.
+        .expose_headers([header::WWW_AUTHENTICATE, header::RETRY_AFTER])
 }
 
 /// Build the router. Pure function of state + settings → easy to unit-test.
