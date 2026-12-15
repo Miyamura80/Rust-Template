@@ -42,7 +42,8 @@ hostname.
   identity and scopes reach the command exactly as on REST. With
   `oauth.enabled`, `/mcp` also accepts OAuth 2.1 bearer JWTs from an external
   authorization server: RFC 9728 metadata is at
-  `/.well-known/oauth-protected-resource/mcp` (and the root), a 401 carries
+  `/.well-known/oauth-protected-resource` plus the path of `oauth.resource`
+  (normally `/mcp`; the bare well-known path always works), a 401 carries
   `resource_metadata` and `scope`, and an under-scoped JWT gets 403
   `insufficient_scope`. See `docs/content/docs/oauth.mdx`.
 - Rate limits: `/mcp` is limited per subject (429 + `Retry-After`).

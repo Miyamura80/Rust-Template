@@ -66,10 +66,12 @@ Both surfaces are rate limited per subject after auth (`http/rate_limit.rs`, 429
 Tools are headless by default (registry output -> `structuredContent`). An
 `Enhancer` (`crates/mcp/src/enhancers/mod.rs:58`) wraps one tool on MCP only:
 elicit, attach a `ui://` app, add content. Crash fallback never re-executes a
-mutating command (`EnhancedTool::recover`, `crates/mcp/src/enhancers/tool.rs:227`). `can_elicit()` is true on
-2026-07-28 (`input_required` rounds on any transport; sealed `requestState`,
-`crates/mcp/src/mrtr.rs`; set `mcp.request_state_key` so replicas agree) and on
-stdio handshake sessions; false for handshake sessions over HTTP. Enhancers re-run
+mutating command (`EnhancedTool::recover`, `crates/mcp/src/enhancers/tool.rs:227`). `can_elicit()` needs a
+client that declared form elicitation, then is true on 2026-07-28 (`input_required`
+rounds on any transport; sealed `requestState`, `crates/mcp/src/mrtr.rs`; replicas
+agree only with the same `mcp.request_state_key` and a shared database, else each
+falls back to a per-process key) and on stdio handshake sessions; false for
+handshake sessions over HTTP. Enhancers re-run
 from the top each round, so ask the same questions in the same order. Apps live in
 `crates/mcp/apps/<name>/` (bun, never npm); `dist/mcp-app.html` is committed and
 embedded with `include_str!`.

@@ -15,7 +15,7 @@
 - [x] 2026-07-28 `InputRequiredResult` so MCP elicitation works over HTTP
 - [x] OAuth 2.1 resource-server mode for `/mcp` (protected-resource metadata)
 - [ ] `server.json` + registry publish once a package is released
-- [x] Rate limiting per API key
+- [x] Rate limiting per subject (API-key owner; all of one owner's keys share a bucket)
 - [ ] Billing / usage metering (MCP-Template parity)
 - [ ] Shell completions (`appctl completions bash/zsh/fish`)
 - [ ] Shared rate-limit buckets across replicas (e.g. Redis)
