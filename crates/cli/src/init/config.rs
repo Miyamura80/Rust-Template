@@ -256,6 +256,9 @@ impl Config {
         if !self.docker {
             ops.push(PruneOp::DeletePath(root.join("Dockerfile")));
             ops.push(PruneOp::DeletePath(root.join(".dockerignore")));
+            ops.push(PruneOp::DeletePath(
+                root.join(".github").join("workflows").join("docker.yaml"),
+            ));
         }
 
         ops
@@ -352,6 +355,20 @@ mod tests {
         assert!(!c.frontend);
         assert!(!c.docker);
         assert!(!c.has_surface(Surface::HttpApi));
+    }
+
+    #[test]
+    fn docker_opt_out_prunes_its_ci_workflow() {
+        let workflow = Path::new(".github/workflows/docker.yaml");
+        let deletes = |c: &Config| {
+            c.prune_ops(Path::new(""))
+                .contains(&PruneOp::DeletePath(workflow.to_path_buf()))
+        };
+        let mut c = Config::from_profile(Profile::CliServer);
+        c.docker = true;
+        assert!(!deletes(&c));
+        c.docker = false;
+        assert!(deletes(&c));
     }
 
     #[test]

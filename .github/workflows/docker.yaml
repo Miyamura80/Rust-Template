@@ -29,16 +29,16 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Build image
-        run: docker build --tag appctl:ci .
+        run: docker build --tag template-image:ci .
       - name: Run image
-        run: docker run --detach --name appctl --publish 8080:8080 appctl:ci
+        run: docker run --detach --name template-ci --publish 8080:8080 template-image:ci
       - name: Wait for /healthz
         run: |
           for _ in $(seq 30); do
             if curl -fsS http://127.0.0.1:8080/healthz; then exit 0; fi
             sleep 1
           done
-          docker logs appctl
+          docker logs template-ci
           exit 1
       - name: Auth is enforced (APP__DEV_ENV=prod)
         run: |
@@ -47,7 +47,7 @@ jobs:
           test "$code" = 401
       - name: A created key can run a command
         run: |
-          key=$(docker exec appctl appctl call api_key_create \
+          key=$(docker exec template-ci appctl call api_key_create \
             --args '{"user_id":"ci","scopes":["standard"]}' | jq -r .api_key)
           curl -fsS -X POST -H "Authorization: Bearer $key" \
             -H 'content-type: application/json' -d '{"name":"ci"}' \
@@ -55,4 +55,4 @@ jobs:
             | jq -e '.message == "Hello, ci!"'
       - name: Container logs
         if: always()
-        run: docker logs appctl || true
+        run: docker logs template-ci || true
