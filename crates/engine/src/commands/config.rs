@@ -203,7 +203,7 @@ impl Command for ConfigSet {
         // One writer at a time, across processes too (two `appctl call`s), so
         // two sets cannot both read the same base file and drop each other's
         // key. Held until the guard drops at the end of this call.
-        let _guard = lock_override(&path, LOCK_WAIT)?;
+        let _guard = lock_override(&path, LOCK_WAIT).await?;
         let current = match std::fs::read_to_string(&path) {
             Ok(text) => Some(text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

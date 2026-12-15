@@ -123,6 +123,24 @@ async fn rejected_input_does_not_claim_the_key() {
     assert_eq!(ok.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn an_invalid_body_on_a_used_key_is_still_a_mismatch() {
+    let app = app_with_db().await;
+    let ok = app
+        .clone()
+        .oneshot(create(Some("k"), json!({"body": "hello"})))
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    // `k` names the first request, so reusing it is 422, not the 400 the
+    // empty body alone would get.
+    let reused = app
+        .oneshot(create(Some("k"), json!({"body": ""})))
+        .await
+        .unwrap();
+    assert_eq!(reused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
 fn delete(key: &str, id: &str) -> Request<Body> {
     Request::builder()
         .method("POST")
@@ -151,6 +169,18 @@ async fn a_failure_while_running_is_stored_and_replayed() {
     );
     assert_eq!(again.headers()["content-type"], "application/problem+json");
     assert_eq!(json_of(again).await, first_body);
+}
+
+#[tokio::test]
+async fn an_oversized_id_is_refused_before_anything_is_stored() {
+    let app = app_with_db().await;
+    let long = "x".repeat(10_000);
+    let resp = app.clone().oneshot(delete("big", &long)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    // Nothing was stored under the key: a valid body can still use it.
+    let resp = app.oneshot(delete("big", "missing")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert!(resp.headers().get("idempotent-replayed").is_none());
 }
 
 #[tokio::test]

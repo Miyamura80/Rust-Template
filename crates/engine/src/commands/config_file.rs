@@ -76,7 +76,9 @@ pub(super) const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs
 
 /// Take an exclusive advisory lock on `.global_config.lock` next to `path`.
 /// The OS drops it when the process exits, so a crash never leaves it held.
-pub(super) fn lock_override(
+/// The wait is async, so a caller's timeout cancels it before anything is
+/// written.
+pub(super) async fn lock_override(
     path: &std::path::Path,
     wait: std::time::Duration,
 ) -> Result<std::fs::File, CommandError> {
@@ -88,7 +90,7 @@ pub(super) fn lock_override(
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(CommandError::Conflict(
@@ -153,22 +155,40 @@ mod lock_tests {
         assert!(!same_setting("serverx", "server.port"));
     }
 
-    #[test]
-    fn a_second_writer_waits_then_gets_a_conflict() {
+    #[tokio::test]
+    async fn a_second_writer_waits_then_gets_a_conflict() {
         let dir = tempfile::tempdir().unwrap();
         let live = dir.path().join(".global_config.yaml");
-        let held = lock_override(&live, Duration::ZERO).unwrap();
+        let held = lock_override(&live, Duration::ZERO).await.unwrap();
         // flock locks belong to the open file, so this conflicts even in one
         // process, exactly as a second `appctl call` would.
-        let err = lock_override(&live, Duration::from_millis(120)).unwrap_err();
+        let err = lock_override(&live, Duration::from_millis(120))
+            .await
+            .unwrap_err();
         assert!(matches!(err, CommandError::Conflict(_)), "{err}");
         drop(held);
-        assert!(lock_override(&live, Duration::ZERO).is_ok());
+        assert!(lock_override(&live, Duration::ZERO).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_timeout_while_waiting_cancels_the_wait() {
+        // The caller's deadline (appctl call --timeout) must stop the wait,
+        // not a sleep that holds the thread until the lock frees.
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join(".global_config.yaml");
+        let held = lock_override(&live, Duration::ZERO).await.unwrap();
+        let waited = tokio::time::timeout(
+            Duration::from_millis(100),
+            lock_override(&live, Duration::from_secs(5)),
+        )
+        .await;
+        assert!(waited.is_err(), "the timeout cancelled the wait");
+        drop(held);
     }
 
     #[cfg(unix)]
-    #[test]
-    fn a_read_only_lock_file_still_locks() {
+    #[tokio::test]
+    async fn a_read_only_lock_file_still_locks() {
         // A lock file another user created (here: one we cannot write) must
         // not stop the next config_set from taking the lock.
         use std::os::unix::fs::PermissionsExt;
@@ -177,16 +197,16 @@ mod lock_tests {
         let lock = dir.path().join(".global_config.lock");
         std::fs::write(&lock, "").unwrap();
         std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).unwrap();
-        assert!(lock_override(&live, Duration::ZERO).is_ok());
+        assert!(lock_override(&live, Duration::ZERO).await.is_ok());
     }
 
     #[cfg(unix)]
-    #[test]
-    fn a_new_lock_file_is_readable_by_everyone() {
+    #[tokio::test]
+    async fn a_new_lock_file_is_readable_by_everyone() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let live = dir.path().join(".global_config.yaml");
-        drop(lock_override(&live, Duration::ZERO).unwrap());
+        drop(lock_override(&live, Duration::ZERO).await.unwrap());
         let lock = dir.path().join(".global_config.lock");
         let mode = std::fs::metadata(lock).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o644);

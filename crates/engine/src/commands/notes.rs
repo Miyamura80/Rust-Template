@@ -20,6 +20,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 const MAX_BODY: usize = 10_000;
+/// Longest `id` note_delete accepts (a UUID is 36).
+const MAX_ID: usize = 64;
 
 fn db_err(e: sqlx::Error) -> CommandError {
     CommandError::internal("the notes table could not be accessed", e)
@@ -177,6 +179,16 @@ impl Command for NoteDelete {
     }
     fn risk(&self) -> Risk {
         Risk::Dangerous
+    }
+    fn validate(&self, input: &NoteDeleteInput) -> Result<(), CommandError> {
+        // Ids are UUIDs; a cap keeps a stored failure (which names the id)
+        // small.
+        if input.id.is_empty() || input.id.len() > MAX_ID {
+            return Err(CommandError::InvalidInput(format!(
+                "id must be 1 to {MAX_ID} characters; call note_list for valid ids"
+            )));
+        }
+        Ok(())
     }
     async fn run(
         &self,

@@ -57,20 +57,32 @@ pub(super) async fn run_idempotent(
         .map_err(|e| fail(e.into()))?;
     let key = validate_key(headers.get("idempotency-key").and_then(|v| v.to_str().ok()))
         .map_err(unprocessable)?;
-    // Input the command would refuse is rejected before the key is claimed,
-    // so fixing the body and retrying with the same key works.
-    st.registry
-        .check_input(Surface::Api, name, &args)
-        .map_err(|e| fail(e.into()))?;
     let store = IdempotencyStore::new(cx.db().map_err(|e| fail(e.into()))?);
     let user = cx.subject();
     let hash = request_hash(&args);
+    let unavailable = |e| fail(store_unavailable(e).into());
 
-    match store
-        .claim(user, name, &key, &hash)
+    // A key already in use answers first (replay, 422 mismatch, 409), so an
+    // invalid body cannot hide that the key names another request. For a
+    // free key, input the command would refuse is rejected before claiming
+    // it, so fixing the body and retrying with the same key works.
+    let claim = match store
+        .peek(user, name, &key, &hash)
         .await
-        .map_err(|e| fail(store_unavailable(e).into()))?
+        .map_err(unavailable)?
     {
+        Some(taken) => taken,
+        None => {
+            st.registry
+                .check_input(Surface::Api, name, &args)
+                .map_err(|e| fail(e.into()))?;
+            store
+                .claim(user, name, &key, &hash)
+                .await
+                .map_err(unavailable)?
+        }
+    };
+    match claim {
         Claim::Acquired => {}
         Claim::Replay { status, body } => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
