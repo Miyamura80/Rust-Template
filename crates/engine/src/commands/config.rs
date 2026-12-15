@@ -225,7 +225,7 @@ impl Command for ConfigSet {
             ".global_config.{}.candidate.yaml",
             std::process::id()
         ));
-        std::fs::write(&candidate, yaml)
+        write_private(&candidate, &path, yaml.as_bytes())
             .map_err(|e| CommandError::internal("writing the candidate override file", e))?;
         if let Err(e) = app_config::validate_local_override(&candidate) {
             let _ = std::fs::remove_file(&candidate);
@@ -245,6 +245,36 @@ impl Command for ConfigSet {
             coerced_value: coerced,
             path: path.display().to_string(),
         })
+    }
+}
+
+/// Write `bytes` to `candidate` with the live file's permissions, or
+/// owner-only (0600) when there is no live file yet: the override can hold
+/// secrets, and the rename must never widen who can read them.
+fn write_private(
+    candidate: &std::path::Path,
+    live: &std::path::Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mode = std::fs::metadata(live)
+            .map(|m| m.permissions().mode() & 0o777)
+            .unwrap_or(0o600);
+        opts.mode(mode);
+        let mut f = opts.open(candidate)?;
+        // `mode` is filtered by the umask; set it explicitly as well.
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        f.write_all(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = live;
+        opts.open(candidate)?.write_all(bytes)
     }
 }
 
@@ -306,5 +336,30 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, CommandError::NotFound(_)));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod perm_tests {
+    use super::write_private;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(p: &std::path::Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn new_override_is_owner_only_and_existing_mode_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join(".global_config.yaml");
+        let cand = dir.path().join("cand.yaml");
+        write_private(&cand, &live, b"a: 1\n").unwrap();
+        assert_eq!(mode(&cand), 0o600);
+
+        std::fs::write(&live, "a: 1\n").unwrap();
+        std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let cand2 = dir.path().join("cand2.yaml");
+        write_private(&cand2, &live, b"a: 2\n").unwrap();
+        assert_eq!(mode(&cand2), 0o640);
     }
 }
