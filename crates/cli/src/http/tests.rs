@@ -213,3 +213,16 @@ async fn an_origin_allowlist_exposes_the_auth_challenge_and_retry_after() {
     assert!(exposed.contains("www-authenticate"), "{exposed}");
     assert!(exposed.contains("retry-after"), "{exposed}");
 }
+
+/// Without the `oauth` feature, `oauth.enabled` cannot be honoured, so `serve`
+/// refuses to start rather than leave `/mcp` on API keys only.
+#[cfg(not(feature = "oauth"))]
+#[test]
+fn oauth_enabled_without_the_feature_is_a_startup_error() {
+    let mut cfg = app_config::get_config().clone();
+    cfg.oauth.enabled = true;
+    let err = super::ServeSettings::from_config(&cfg)
+        .err()
+        .expect("refused");
+    assert!(err.contains("`oauth` cargo feature"), "{err}");
+}

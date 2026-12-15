@@ -12,20 +12,26 @@
 //! 9728 `resource_metadata` challenge, and a JWT whose scopes cannot run the
 //! request is refused up front with 403 `insufficient_scope`.
 
-use super::oauth::{ResourceServer, TokenError};
 use super::problem::ApiError;
 use super::AppState;
 use axum::{
-    body::Body,
     extract::{Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap},
     middleware::Next,
     response::Response,
 };
-use engine::auth::{has_scope, required_scope, ApiKeyStore, KEY_PREFIX, SERVICES_READ};
-use engine::{CommandError, Identity, Surface};
-use std::sync::Arc;
+use engine::auth::ApiKeyStore;
+use engine::{CommandError, Identity};
+#[cfg(feature = "oauth")]
+use {
+    super::oauth::{ResourceServer, TokenError},
+    axum::{body::Body, http::StatusCode},
+    engine::auth::{has_scope, required_scope, KEY_PREFIX, SERVICES_READ},
+    engine::Surface,
+    std::sync::Arc,
+};
 
+#[cfg(feature = "oauth")]
 /// Largest `/mcp` body buffered for the JWT scope pre-check.
 const MAX_MCP_BODY: usize = 16 * 1024 * 1024;
 
@@ -89,6 +95,7 @@ async fn api_key_identity(st: &AppState, raw: &str) -> Result<Option<Identity>, 
 }
 
 /// State for [`require_mcp_auth`].
+#[cfg(feature = "oauth")]
 #[derive(Clone)]
 pub(super) struct McpGate {
     pub st: AppState,
@@ -96,6 +103,7 @@ pub(super) struct McpGate {
 }
 
 /// `/mcp` authentication in OAuth resource-server mode.
+#[cfg(feature = "oauth")]
 pub(super) async fn require_mcp_auth(
     State(g): State<McpGate>,
     mut req: Request,
@@ -152,6 +160,7 @@ pub(super) async fn require_mcp_auth(
 /// The scope an MCP request needs: a `tools/call` of a mutating command
 /// needs `services:execute`; anything else `services:read`. The body is
 /// buffered and put back.
+#[cfg(feature = "oauth")]
 async fn needed_scope(st: &AppState, req: Request) -> Result<(Request, &'static str), ApiError> {
     let (parts, body) = req.into_parts();
     let bytes = axum::body::to_bytes(body, MAX_MCP_BODY)

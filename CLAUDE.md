@@ -29,7 +29,7 @@ make init PROFILE=... DRY_RUN=1  # Onboard the template into a real project
 
 Layering (top calls down, never the reverse; `make import_lint` enforces engine purity):
 
-- **Transports:** `crates/cli` (`appctl`; `cli` / `http-api` / `mcp` cargo
+- **Transports:** `crates/cli` (`appctl`; `cli` / `http-api` / `mcp` / `oauth` cargo
   features) and `crates/mcp` (`app-mcp`, rmcp server). HTTP-only concerns
   (auth middleware, Idempotency-Key, CORS) live in `crates/cli/src/http/`.
 - **Engine:** `Command` trait (`crates/engine/src/commands/mod.rs:143`), registry

@@ -12,6 +12,7 @@ mod auth;
 mod handlers;
 mod idempotency;
 pub(crate) use idempotency::spawn_sweeper;
+#[cfg(feature = "oauth")]
 mod oauth;
 mod problem;
 mod rate_limit;
@@ -24,7 +25,7 @@ use axum::{
     http::{header, HeaderValue, StatusCode},
     middleware::from_fn_with_state,
     routing::{get, post},
-    Json, Router,
+    Router,
 };
 use engine::{AppContext, CommandRegistry};
 use tower_http::{
@@ -51,6 +52,7 @@ pub struct ServeSettings {
     /// [`ServeSettings::from_config`] turns it on unless config says off).
     pub rate_limit: Option<app_config::RateLimitConfig>,
     /// OAuth resource-server mode for `/mcp`; `None` = API keys only.
+    #[cfg(feature = "oauth")]
     oauth: Option<Arc<oauth::ResourceServer>>,
 }
 
@@ -60,6 +62,7 @@ impl Default for ServeSettings {
             request_timeout: Duration::from_secs(30),
             cors_allow_origins: Vec::new(),
             rate_limit: None,
+            #[cfg(feature = "oauth")]
             oauth: None,
         }
     }
@@ -72,13 +75,22 @@ impl ServeSettings {
     pub fn from_config(cfg: &app_config::AppConfig) -> Result<Self, String> {
         let server = &cfg.server;
         let secs = server.request_timeout_secs.filter(|&s| s > 0).unwrap_or(30);
+        #[cfg(feature = "oauth")]
         let oauth = oauth::ResourceServer::from_config(&cfg.oauth)?;
+        #[cfg(not(feature = "oauth"))]
+        if cfg.oauth.enabled {
+            return Err(
+                "oauth.enabled needs the `oauth` cargo feature, which this build leaves out".into(),
+            );
+        }
+        #[cfg(feature = "oauth")]
         if oauth.is_some() && !cfg!(feature = "mcp") {
             return Err(
                 "oauth.enabled protects /mcp, which this build leaves out (no `mcp` feature)"
                     .into(),
             );
         }
+        #[cfg(feature = "oauth")]
         if oauth.is_some() && !cfg.auth_enabled() {
             return Err("oauth.enabled needs auth on; set auth.enabled: true".into());
         }
@@ -86,12 +98,13 @@ impl ServeSettings {
             request_timeout: Duration::from_secs(secs),
             cors_allow_origins: server.cors_allow_origins.clone(),
             rate_limit: Some(cfg.rate_limit.clone()),
+            #[cfg(feature = "oauth")]
             oauth: oauth.map(Arc::new),
         })
     }
 
     /// Turn on OAuth resource-server mode with a fixed JWKS (no network).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "oauth"))]
     pub(crate) fn with_oauth(
         mut self,
         cfg: &app_config::OAuthConfig,
@@ -151,7 +164,8 @@ pub fn build_app(state: AppState, settings: &ServeSettings) -> Router {
         limited(Router::new().nest("/api/v1", commands)).route_layer(api_key.clone());
     if let Some(mcp) = mount_mcp(&state) {
         let mcp = limited(mcp);
-        protected = protected.merge(match &settings.oauth {
+        #[cfg(feature = "oauth")]
+        let mcp = match &settings.oauth {
             Some(rs) => mcp.route_layer(from_fn_with_state(
                 auth::McpGate {
                     st: state.clone(),
@@ -160,27 +174,17 @@ pub fn build_app(state: AppState, settings: &ServeSettings) -> Router {
                 auth::require_mcp_auth,
             )),
             None => mcp.route_layer(api_key),
-        });
+        };
+        #[cfg(not(feature = "oauth"))]
+        let mcp = mcp.route_layer(api_key);
+        protected = protected.merge(mcp);
     }
 
-    let mut app = Router::new()
+    let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/api/v1/config", get(get_config));
-    // RFC 9728 metadata: public, at the path-suffixed and root well-known URIs.
-    if let Some(rs) = &settings.oauth {
-        for path in rs.metadata_paths() {
-            let rs = rs.clone();
-            app = app.route(
-                path,
-                get(move || async move {
-                    (
-                        [(header::CACHE_CONTROL, "public, max-age=3600")],
-                        Json(rs.metadata().clone()),
-                    )
-                }),
-            );
-        }
-    }
+    #[cfg(feature = "oauth")]
+    let app = with_oauth_metadata(app, settings);
     app.merge(protected)
         // Cross-cutting middleware, never in engine.
         .layer(TraceLayer::new_for_http())
@@ -190,6 +194,26 @@ pub fn build_app(state: AppState, settings: &ServeSettings) -> Router {
             settings.request_timeout,
         ))
         .with_state(state)
+}
+
+/// RFC 9728 metadata: public, at the path-suffixed and root well-known URIs.
+#[cfg(feature = "oauth")]
+fn with_oauth_metadata(mut app: Router<AppState>, settings: &ServeSettings) -> Router<AppState> {
+    if let Some(rs) = &settings.oauth {
+        for path in rs.metadata_paths() {
+            let rs = rs.clone();
+            app = app.route(
+                path,
+                get(move || async move {
+                    (
+                        [(header::CACHE_CONTROL, "public, max-age=3600")],
+                        axum::Json(rs.metadata().clone()),
+                    )
+                }),
+            );
+        }
+    }
+    app
 }
 
 /// Mount the MCP streamable-HTTP service at `/mcp` (same process, port,
@@ -266,7 +290,7 @@ mod tests;
 mod tests_auth;
 #[cfg(test)]
 mod tests_idempotency;
-#[cfg(test)]
+#[cfg(all(test, feature = "oauth"))]
 mod tests_oauth;
 #[cfg(test)]
 mod tests_rate_limit;

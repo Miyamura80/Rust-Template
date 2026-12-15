@@ -72,8 +72,8 @@ The Rust counterpart of [MCP-Template](https://github.com/Miyamura80/MCP-Templat
   transport dependency (enforced by `make import_lint`).
 - `crates/mcp/` (`app-mcp`) - the MCP server over the registry: tools,
   enhancers, `ui://` app resources (`crates/mcp/apps/`).
-- `crates/cli/` - the `appctl` binary; `cli`, `http-api` and `mcp` are cargo
-  features (all on by default) so `appctl init` can prune one.
+- `crates/cli/` - the `appctl` binary; `cli`, `http-api`, `mcp` and `oauth` are
+  cargo features (all on by default) so `appctl init` can prune one.
 - `crates/config/` - `AppConfig` (with secrets) vs the sanitized
   `FrontendConfig` served over HTTP. The sanitizer is a security boundary.
 - `crates/assetgen/` - `asset-gen` binary for `make banner` / `make logo`.
