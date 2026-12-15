@@ -225,8 +225,12 @@ impl Command for ConfigSet {
             ".global_config.{}.candidate.yaml",
             std::process::id()
         ));
-        write_private(&candidate, &path, yaml.as_bytes())
-            .map_err(|e| CommandError::internal("writing the candidate override file", e))?;
+        write_private(&candidate, &path, yaml.as_bytes()).map_err(|e| {
+            match e.get_ref().and_then(|i| i.downcast_ref::<OwnerNotKept>()) {
+                Some(owner) => CommandError::PermissionDenied(owner.to_string()),
+                None => CommandError::internal("writing the candidate override file", e),
+            }
+        })?;
         if let Err(e) = app_config::validate_local_override(&candidate) {
             let _ = std::fs::remove_file(&candidate);
             return Err(CommandError::InvalidInput(format!(
@@ -251,6 +255,14 @@ impl Command for ConfigSet {
 /// Write `bytes` to `candidate` with the live file's permissions, or
 /// owner-only (0600) when there is no live file yet: the override can hold
 /// secrets, and the rename must never widen who can read them.
+/// `write_private` could not give the candidate the live file's owner.
+#[derive(Debug, thiserror::Error)]
+#[error("the override file is owned by {uid}:{gid}; run config_set as that user")]
+struct OwnerNotKept {
+    uid: u32,
+    gid: u32,
+}
+
 fn write_private(
     candidate: &std::path::Path,
     live: &std::path::Path,
@@ -261,12 +273,30 @@ fn write_private(
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mode = std::fs::metadata(live)
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        let existing = std::fs::metadata(live).ok();
+        let mode = existing
+            .as_ref()
             .map(|m| m.permissions().mode() & 0o777)
             .unwrap_or(0o600);
         opts.mode(mode);
         let mut f = opts.open(candidate)?;
+        // The rename replaces the file, so keep its owner and group too: an
+        // operator editing as root must not leave the service unable to read
+        // its own override. If that is not possible, fail before replacing it.
+        if let Some(m) = existing {
+            let mine = f.metadata()?;
+            if (mine.uid(), mine.gid()) != (m.uid(), m.gid()) {
+                if let Err(e) = std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid())) {
+                    let _ = std::fs::remove_file(candidate);
+                    tracing::warn!(error = %e, "config_set could not keep the override's owner");
+                    return Err(std::io::Error::other(OwnerNotKept {
+                        uid: m.uid(),
+                        gid: m.gid(),
+                    }));
+                }
+            }
+        }
         // `mode` is filtered by the umask; set it explicitly as well.
         f.set_permissions(std::fs::Permissions::from_mode(mode))?;
         f.write_all(bytes)
@@ -361,5 +391,26 @@ mod perm_tests {
         let cand2 = dir.path().join("cand2.yaml");
         write_private(&cand2, &live, b"a: 2\n").unwrap();
         assert_eq!(mode(&cand2), 0o640);
+    }
+
+    #[test]
+    fn replacement_keeps_the_live_files_owner() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join(".global_config.yaml");
+        std::fs::write(&live, "a: 1\n").unwrap();
+        let me = std::fs::metadata(&live).unwrap();
+        // Only root can hand a file to another user; elsewhere this checks
+        // that an unchanged owner is left alone.
+        let (uid, gid) = if me.uid() == 0 {
+            (65534, 65534)
+        } else {
+            (me.uid(), me.gid())
+        };
+        std::os::unix::fs::chown(&live, Some(uid), Some(gid)).unwrap();
+        let cand = dir.path().join("cand.yaml");
+        write_private(&cand, &live, b"a: 2\n").unwrap();
+        let got = std::fs::metadata(&cand).unwrap();
+        assert_eq!((got.uid(), got.gid()), (uid, gid));
     }
 }
