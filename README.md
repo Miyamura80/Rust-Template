@@ -149,7 +149,7 @@ with sticky sessions (affinity on the `Mcp-Session-Id` header); stateless
 `APP__MCP__ALLOWED_HOSTS` (the `/mcp` DNS-rebinding guard rejects unknown
 `Host` headers).
 In a server-only build, mint keys with
-`docker exec <container> appctl call api_key_create --args '{"user_id":"me"}'`.
+`docker exec <container> appctl call api_key_create --args '{"user_id":"me","scopes":["standard"]}'`.
 
 ## Agent Skills
 

@@ -233,9 +233,13 @@ impl Command for ConfigSet {
         })?;
         if let Err(e) = app_config::validate_local_override(&candidate) {
             let _ = std::fs::remove_file(&candidate);
+            // The value may be a credential and the parse error can quote it,
+            // so neither reaches the caller; the log keeps the detail.
+            tracing::warn!(key = %input.key, error = %e, "config_set rejected a value");
             return Err(CommandError::InvalidInput(format!(
-                "{} = {:?} was rejected and not saved: {e}",
-                input.key, input.value
+                "{} was rejected and not saved: the value does not fit that setting's type \
+                 (see the server log for details)",
+                input.key
             )));
         }
         if let Err(e) = std::fs::rename(&candidate, &path) {

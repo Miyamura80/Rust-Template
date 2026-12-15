@@ -241,12 +241,14 @@ impl<'a> ApiKeyStore<'a> {
         Ok(rows.into_iter().map(info_of).collect())
     }
 
-    /// Ids of active keys whose id or display prefix is `id_or_prefix`.
+    /// Ids of active (non-revoked, unexpired) keys whose id or display prefix is `id_or_prefix`.
     pub async fn matching(&self, id_or_prefix: &str) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT id FROM api_keys WHERE (id = $1 OR key_prefix = $1) AND revoked = 0",
+            "SELECT id FROM api_keys WHERE (id = $1 OR key_prefix = $1) AND revoked = 0 \
+             AND (expires_at IS NULL OR expires_at > $2)",
         )
         .bind(id_or_prefix)
+        .bind(now_ms())
         .fetch_all(self.db.pool())
         .await
     }
