@@ -270,7 +270,12 @@ fn write_private(
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    // create_new is O_CREAT|O_EXCL: it never follows a symlink planted at the
+    // candidate path. A leftover candidate (crash) is unlinked, not opened.
+    opts.write(true).create_new(true);
+    if std::fs::symlink_metadata(candidate).is_ok() {
+        std::fs::remove_file(candidate)?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -391,6 +396,22 @@ mod perm_tests {
         let cand2 = dir.path().join("cand2.yaml");
         write_private(&cand2, &live, b"a: 2\n").unwrap();
         assert_eq!(mode(&cand2), 0o640);
+    }
+
+    #[test]
+    fn a_symlink_at_the_candidate_path_is_replaced_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join(".global_config.yaml");
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "untouched").unwrap();
+        let cand = dir.path().join("cand.yaml");
+        std::os::unix::fs::symlink(&victim, &cand).unwrap();
+        write_private(&cand, &live, b"a: 1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        assert!(!std::fs::symlink_metadata(&cand)
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[test]
