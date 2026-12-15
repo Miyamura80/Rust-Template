@@ -33,3 +33,4 @@ opencode.json
 
 # Local SQLite database (database.url default)
 /data/
+**/data/app.db*
