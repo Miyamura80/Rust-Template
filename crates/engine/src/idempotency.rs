@@ -222,24 +222,11 @@ mod tests {
         assert_eq!(validate_key(Some(" abc ")).unwrap(), "abc");
     }
 
+    /// Runs on Postgres too when `TEST_DATABASE_URL` is set: `Db::in_memory()`
+    /// then gives it a fresh schema, so it never touches existing data.
     #[tokio::test]
     async fn claim_complete_replay_mismatch_release() {
         claim_flow(&Db::in_memory().await.unwrap()).await;
-    }
-
-    /// The same flow against a real server when `TEST_DATABASE_URL` is set
-    /// (e.g. `postgres://postgres@127.0.0.1:55432/apptest`); skipped otherwise.
-    #[tokio::test]
-    async fn claim_flow_on_test_database_url() {
-        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
-            return;
-        };
-        let db = Db::connect(&url, 2).await.unwrap();
-        sqlx::query("DELETE FROM idempotency_keys")
-            .execute(db.pool())
-            .await
-            .unwrap();
-        claim_flow(&db).await;
     }
 
     async fn claim_flow(db: &Db) {
