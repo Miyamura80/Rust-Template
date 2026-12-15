@@ -30,7 +30,20 @@ mint_key(){
 
 # 3) appctl serve on the e2e DB. dev_env stays the default; auth is forced on so
 # the host authenticates exactly like a deployed client would.
+# A server we started from an older build is restarted, so scenarios never run
+# against a stale binary (or its stale embedded ui:// HTML).
+BIN_STAMP="$E2E_HOME/rust-server.bin-stamp"
+bin_id(){ stat -c '%Y %s' "$APPCTL"; }
+if is_up_http "$SRV_URL/healthz" && [ "$(cat "$BIN_STAMP" 2>/dev/null)" != "$(bin_id)" ]; then
+  for p in $(harness_pids); do
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q -- "serve --host 127.0.0.1 --port $SRV_PORT" \
+      && { log "appctl rebuilt -> stopping stale server (pid $p)"; kill "$p" 2>/dev/null; }
+  done
+  for _ in $(seq 20); do is_up_http "$SRV_URL/healthz" || break; sleep 0.5; done
+  is_up_http "$SRV_URL/healthz" && { log "FATAL: port $SRV_PORT is held by a server this harness did not start"; exit 1; }
+fi
 if ! is_up_http "$SRV_URL/healthz"; then
+  bin_id > "$BIN_STAMP"
   log "server down -> starting appctl serve on :$SRV_PORT"
   start_detached rust-server \
     "cd $REPO && exec env APP__DATABASE__URL='$E2E_DB_URL' APP__AUTH__ENABLED=true $APPCTL serve --host 127.0.0.1 --port $SRV_PORT"
