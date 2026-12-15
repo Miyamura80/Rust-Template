@@ -7,8 +7,8 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
 
 /// Floor between two fetches, so tokens with random `kid`s cannot turn the
 /// server into a JWKS hammer.
@@ -44,7 +44,10 @@ pub(crate) struct JwksCache {
     source: Source,
     ttl: Duration,
     http: reqwest::Client,
+    /// Short critical sections only; never held across a fetch.
     state: Mutex<State>,
+    /// Single flight: one task fetches while the others keep reading `state`.
+    fetching: tokio::sync::Mutex<()>,
 }
 
 impl JwksCache {
@@ -87,41 +90,74 @@ impl JwksCache {
                 last_attempt: None,
                 set,
             }),
+            fetching: tokio::sync::Mutex::new(()),
         }
     }
 
-    /// The verification key for a token header.
+    /// The verification key for a token header. A fresh cached key is
+    /// returned without waiting on any fetch in progress.
     pub(crate) async fn key_for(
         &self,
         kid: Option<&str>,
         alg: Algorithm,
     ) -> Result<DecodingKey, KeyError> {
-        let mut st = self.state.lock().await;
-        let stale = st.fetched_at.is_none_or(|t| t.elapsed() >= self.ttl);
-        if stale && can_fetch(&st) {
-            self.refresh(&mut st).await;
+        if let Some(found) = self.cached(kid, alg, true) {
+            return found;
         }
-        if st.set.is_none() {
+        let _flight = self.fetching.lock().await;
+        // Another task may have refreshed while we waited.
+        if let Some(found) = self.cached(kid, alg, true) {
+            return found;
+        }
+        let (stale, missing, may_fetch) = {
+            let st = self.lock();
+            let stale = st.fetched_at.is_none_or(|t| t.elapsed() >= self.ttl);
+            let missing = st.set.as_ref().and_then(|s| select(s, kid, alg)).is_none();
+            (stale, missing, can_fetch(&st))
+        };
+        // Stale, or possibly a rotation: refetch, at most once per MIN_REFETCH.
+        if (stale || missing) && may_fetch {
+            self.refresh().await;
+        }
+        if let Some(found) = self.cached(kid, alg, false) {
+            return found;
+        }
+        if self.lock().set.is_none() {
             return Err(KeyError::Unavailable);
-        }
-        if let Some(key) = st.set.as_ref().and_then(|s| select(s, kid, alg)) {
-            return key;
-        }
-        // Possibly a rotation: refetch, but not more often than MIN_REFETCH.
-        if can_fetch(&st) {
-            self.refresh(&mut st).await;
-            if let Some(key) = st.set.as_ref().and_then(|s| select(s, kid, alg)) {
-                return key;
-            }
         }
         Err(KeyError::Unknown)
     }
 
-    /// Refetch; on failure keep serving the previous set, if any.
-    async fn refresh(&self, st: &mut State) {
-        st.last_attempt = Some(Instant::now());
-        match self.fetch(st).await {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        // A poisoned lock only means a panic mid-update; the state is valid.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The key from the cached set; with `fresh_only`, only while the set is
+    /// within its TTL.
+    fn cached(
+        &self,
+        kid: Option<&str>,
+        alg: Algorithm,
+        fresh_only: bool,
+    ) -> Option<Result<DecodingKey, KeyError>> {
+        let st = self.lock();
+        if fresh_only && st.fetched_at.is_none_or(|t| t.elapsed() >= self.ttl) {
+            return None;
+        }
+        st.set.as_ref().and_then(|s| select(s, kid, alg))
+    }
+
+    /// Refetch with no state lock held; on failure keep the previous set.
+    async fn refresh(&self) {
+        self.lock().last_attempt = Some(Instant::now());
+        #[cfg(test)]
+        let current = self.lock().set.clone();
+        #[cfg(not(test))]
+        let current = None;
+        match self.fetch(current).await {
             Ok(set) => {
+                let mut st = self.lock();
                 st.set = Some(set);
                 st.fetched_at = Some(Instant::now());
             }
@@ -133,10 +169,10 @@ impl JwksCache {
     /// once per TTL or [`MIN_REFETCH`]), so an issuer that moves its keys is
     /// followed without a restart.
     #[cfg_attr(not(test), allow(unused_variables))]
-    async fn fetch(&self, st: &State) -> Result<JwkSet, String> {
+    async fn fetch(&self, current: Option<JwkSet>) -> Result<JwkSet, String> {
         let url = match &self.source {
             #[cfg(test)]
-            Source::Static => return st.set.clone().ok_or("no static JWKS".to_owned()),
+            Source::Static => return current.ok_or("no static JWKS".to_owned()),
             Source::Url(u) => u.clone(),
             Source::Discover(issuer) => self.discover(issuer).await?,
         };

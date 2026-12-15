@@ -105,7 +105,9 @@ pattern (SEP-2322) instead, which needs no back-channel, so it works on `/mcp`:
   without one the single-use record is per process, so the server logs an
   error and falls back to a per-process key. `appctl` reads it from
   `mcp.request_state_key` (`APP__MCP__REQUEST_STATE_KEY`, same value on every
-  replica) and the answer window from `mcp.request_state_ttl_secs`. A `requestState` sent with an older protocol version is rejected.
+  replica) and the answer window from `mcp.request_state_ttl_secs`
+  (`APP__MCP__REQUEST_STATE_TTL_SECS`). A `requestState` sent with an older
+  protocol version is rejected.
 
 For a host that misbehaves, `mcp.disable_enhancers` serves every tool headless
 and `mcp.disable_apps` keeps enhancers but attaches no apps (env:

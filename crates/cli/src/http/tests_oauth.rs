@@ -243,7 +243,7 @@ mod mcp {
     }
 
     #[tokio::test]
-    async fn a_valid_token_runs_tools_as_its_subject() {
+    async fn a_valid_token_can_create_and_list_its_notes() {
         let f = fixture().await;
         let t = f
             .signer
@@ -331,6 +331,9 @@ mod mcp {
         .unwrap();
         assert_invalid(&f, &hs, "algorithm").await;
         assert_invalid(&f, "not.a.jwt", "malformed").await;
+        let mut c = claims("services:read");
+        c["sub"] = json!(" ");
+        assert_invalid(&f, &f.signer.token("k1", c), "no subject").await;
     }
 
     #[tokio::test]

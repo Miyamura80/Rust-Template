@@ -148,6 +148,11 @@ fn challenges_name_the_authorization_servers_scopes() {
         step_up.to_str().unwrap().contains("scope=\"mcp:write\""),
         "{step_up:?}"
     );
+    // Metadata advertises the configured list as is.
+    assert_eq!(
+        r.metadata()["scopes_supported"],
+        json!(["mcp:read", "mcp:write"])
+    );
     // Unadvertised mappings still beat the template name.
     c.scopes_supported.clear();
     let r = rs(&c);
@@ -155,6 +160,13 @@ fn challenges_name_the_authorization_servers_scopes() {
     assert!(
         step_up.to_str().unwrap().contains("scope=\"api:all\""),
         "{step_up:?}"
+    );
+    // With the default list, the metadata names the mapped scopes instead.
+    c.scopes_supported = OAuthConfig::default().scopes_supported;
+    let r = rs(&c);
+    assert_eq!(
+        r.metadata()["scopes_supported"],
+        json!(["api:all", "mcp:read", "mcp:write"])
     );
 }
 

@@ -138,7 +138,7 @@ impl ResourceServer {
         let metadata = json!({
             "resource": resource,
             "authorization_servers": servers,
-            "scopes_supported": cfg.scopes_supported,
+            "scopes_supported": scopes_supported(cfg),
             "bearer_methods_supported": ["header"],
         });
         Ok(Self {
@@ -202,6 +202,10 @@ impl ResourceServer {
                 })
             })?
             .claims;
+        // An empty `sub` would make every such token the same caller.
+        if claims.sub.trim().is_empty() {
+            return Err(TokenError::Invalid("token has no subject"));
+        }
         Ok(Identity {
             subject: claims.sub,
             scopes: self.map_scopes(&claims.scope, &claims.scp),
@@ -265,6 +269,19 @@ impl ResourceServer {
             ("error_description", desc),
         ])
     }
+}
+
+/// `scopes_supported` as configured, except that the default (the template
+/// names) gives way to the `scope_map` keys when there are any: an issuer with
+/// its own scope names does not grant the template ones.
+fn scopes_supported(cfg: &OAuthConfig) -> Vec<String> {
+    let default = OAuthConfig::default().scopes_supported;
+    if cfg.scope_map.is_empty() || cfg.scopes_supported != default {
+        return cfg.scopes_supported.clone();
+    }
+    let mut keys: Vec<String> = cfg.scope_map.keys().cloned().collect();
+    keys.sort();
+    keys
 }
 
 /// The authorization-server scope a client should request for `template`.

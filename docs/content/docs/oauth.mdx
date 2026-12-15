@@ -56,7 +56,7 @@ and it is also served at the root, the fallback MCP clients probe next:
 
 | Path | Served when |
 |------|-------------|
-| `/.well-known/oauth-protected-resource/mcp` | `resource` has the path `/mcp` |
+| `/.well-known/oauth-protected-resource` + the `resource` path (e.g. `.../mcp`, or `.../v1/mcp` for `https://api.example.com/v1/mcp`) | `resource` has a non-empty path |
 | `/.well-known/oauth-protected-resource` | always |
 
 ```json
@@ -124,7 +124,9 @@ HTTP/1.1 403 Forbidden
 WWW-Authenticate: Bearer error="insufficient_scope", scope="services:execute", resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp", error_description="this request needs the services:execute scope"
 ```
 
-With a `scope_map`, both challenges name the authorization server's scope
+With a `scope_map` and the default `scopes_supported`, the metadata advertises
+the `scope_map` keys instead of the template names. With a `scope_map`, both
+challenges name the authorization server's scope
 instead: the first entry of `scopes_supported` that maps to the needed
 permission, else the alphabetically first `scope_map` key that does. With
 `{"mcp:write": "services:execute"}` the 403 above asks for `mcp:write`.

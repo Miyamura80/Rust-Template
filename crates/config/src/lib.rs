@@ -175,6 +175,9 @@ impl AppConfig {
         if self.mcp.request_state_key().is_some_and(|k| k.len() < 32) {
             warnings.push("mcp.request_state_key is shorter than 32 bytes and will be ignored");
         }
+        if self.mcp.request_state_ttl_secs == Some(0) {
+            warnings.push("mcp.request_state_ttl_secs is 0, so the 600-second default is used");
+        }
         if self.server.cors_allow_origins.is_empty() {
             warnings.push("CORS is permissive (any origin); set server.cors_allow_origins");
         }
