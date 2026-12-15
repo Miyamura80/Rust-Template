@@ -27,8 +27,11 @@ catalog="$CODEX_HOME/openrouter_models.json"
 # The catalog is a JSON object embedded in the codex binary: find the "models"
 # array that precedes the first "shell_type" key, then cut the object out by
 # brace matching (strings and escapes respected).
-rm -f "$catalog" # never reuse a stale catalog if extraction fails below
-node - "$CODEX_BIN" "$catalog" "$OPENROUTER_MODEL" <<'JS' || { echo "FATAL: model catalog extraction from $CODEX_BIN failed"; exit 1; }
+# Extract into a temp file and rename it over the catalog only on success, so a
+# failed extraction never leaves the current config pointing at a missing file.
+tmp_catalog="$(mktemp "$CODEX_HOME/.openrouter_models.XXXXXX")" || { echo "FATAL: mktemp in $CODEX_HOME"; exit 1; }
+trap 'rm -f "$tmp_catalog"' EXIT
+node - "$CODEX_BIN" "$tmp_catalog" "$OPENROUTER_MODEL" <<'JS' || { echo "FATAL: model catalog extraction from $CODEX_BIN failed"; exit 1; }
 const fs = require("node:fs");
 const [binary, out, slug] = process.argv.slice(2);
 const blob = fs.readFileSync(binary);
@@ -57,7 +60,8 @@ Object.assign(luna, {
 delete luna.available_in_plans;
 fs.writeFileSync(out, JSON.stringify({ models: [luna] }, null, 1));
 JS
-[ -s "$catalog" ] || { echo "FATAL: could not build the model catalog from $CODEX_BIN"; exit 1; }
+[ -s "$tmp_catalog" ] || { echo "FATAL: could not build the model catalog from $CODEX_BIN"; exit 1; }
+mv -f "$tmp_catalog" "$catalog" || { echo "FATAL: writing $catalog"; exit 1; }
 
 # The API key goes in the X-API-KEY header appctl's auth middleware checks, not in
 # the URL. If CODEX_HOME was overridden to a home holding a config this harness

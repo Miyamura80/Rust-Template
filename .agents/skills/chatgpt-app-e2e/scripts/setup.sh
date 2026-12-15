@@ -45,8 +45,15 @@ else
     fpr="$(gpg --show-keys --with-colons "$tmpkey" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
     [ "$fpr" = "$CHATGPT_APT_KEY_FPR" ] || { log "FATAL apt key fingerprint $fpr != $CHATGPT_APT_KEY_FPR"; rm -f "$tmpkey"; exit 1; }
     $SUDO install -m 0644 "$tmpkey" "$keyring"; rm -f "$tmpkey"
-    printf 'Types: deb\nURIs: %s\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By: %s\n' \
-      "$CHATGPT_APT_URI" "$keyring" | $SUDO tee /etc/apt/sources.list.d/chatgpt.sources >/dev/null
+    # Written once: an existing source (an operator may have edited or disabled it)
+    # is left exactly as it is, also on a FORCE_REINSTALL refresh.
+    sources=/etc/apt/sources.list.d/chatgpt.sources
+    if [ -e "$sources" ]; then
+      log "keeping existing $sources"
+    else
+      printf 'Types: deb\nURIs: %s\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By: %s\n' \
+        "$CHATGPT_APT_URI" "$keyring" | $SUDO tee "$sources" >/dev/null
+    fi
     log "installing chatgpt from $CHATGPT_APT_URI (signed; ~500 MB)"
     $SUDO apt-get update -qq
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chatgpt >"$E2E_HOME/apt_install.log" 2>&1 \
