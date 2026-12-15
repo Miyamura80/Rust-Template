@@ -62,3 +62,39 @@ jobs:
         run: cargo clippy -p appctl --no-default-features --features http-api --all-targets -- -D warnings
       - name: Test (http-api-only)
         run: cargo test -p appctl --no-default-features --features http-api
+
+  # Every test that calls `Db::in_memory()` runs on SQLite above; here the same
+  # tests run on Postgres. `TEST_DATABASE_URL` makes each `Db::in_memory()` a
+  # fresh schema on this server (crates/engine/src/db.rs), so migrations and
+  # queries must stay portable across both backends.
+  postgres:
+    name: Tests (Postgres)
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: 0
+      TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/apptest
+    services:
+      postgres:
+        image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: apptest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d apptest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-15
+        with:
+          toolchain: stable
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-on-failure: true
+      - name: Run Tests (Postgres)
+        run: cargo test --workspace
