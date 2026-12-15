@@ -97,10 +97,23 @@ harness_pids(){
 }
 # appctl_env: the env every appctl invocation of this harness runs with.
 appctl_env(){ env APP__DATABASE__URL="$E2E_DB_URL" APP__AUTH__ENABLED=true "$@"; }
+# key_header: the auth header, read by curl from a file descriptor (-H @<(..)) so
+# the key never appears in a process's argv (printf is a builtin).
+key_header(){ printf 'X-API-KEY: %s\n' "$(< "$API_KEY_FILE")"; }
+# note_list_status [none]: HTTP status of note_list with the cached key (or none).
+note_list_status(){
+  if [ "${1:-}" = none ]; then
+    curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$SRV_URL/api/v1/commands/note_list" \
+      -H 'content-type: application/json' -d '{}'
+  else
+    curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$SRV_URL/api/v1/commands/note_list" \
+      -H @<(key_header) -H 'content-type: application/json' -d '{}'
+  fi
+}
 # api POST: call a command over REST as the e2e user. Mutating commands need an
 # Idempotency-Key; a fresh one per call keeps seeding re-runnable.
 api(){ # api <command> <json>
   curl -sS --max-time 10 -X POST "$SRV_URL/api/v1/commands/$1" \
-    -H "X-API-KEY: $(cat "$API_KEY_FILE")" -H "content-type: application/json" \
+    -H @<(key_header) -H "content-type: application/json" \
     -H "Idempotency-Key: e2e-$1-$(date +%s%N)-$RANDOM" -d "$2"
 }

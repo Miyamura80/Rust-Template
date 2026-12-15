@@ -10,7 +10,7 @@ source "$(dirname "$0")/lib.sh"
 pids="$(harness_pids)"
 [ -n "$pids" ] && kill -9 $pids 2>/dev/null
 log "stopped test services (appctl serve/ChatGPT app/xvfb)"
-if [ -e "$CODEX_HOME/config.toml.pre-e2e" ]; then
+if [ -e "$CODEX_HOME/config.toml.pre-e2e" ] || [ -L "$CODEX_HOME/config.toml.pre-e2e" ]; then
   mv -f "$CODEX_HOME/config.toml.pre-e2e" "$CODEX_HOME/config.toml"
   log "restored $CODEX_HOME/config.toml from its pre-e2e backup"
 fi

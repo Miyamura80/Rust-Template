@@ -63,11 +63,18 @@ JS
 # did not write (e.g. a real ~/.codex), keep a one-time backup first.
 cfg="$CODEX_HOME/config.toml"
 marker="# written by chatgpt-app-e2e configure_chatgpt.sh"
-if [ -s "$cfg" ] && ! head -1 "$cfg" | grep -qF "$marker" && [ ! -e "$cfg.pre-e2e" ]; then
-  cp -p "$cfg" "$cfg.pre-e2e" && echo "backed up existing $cfg -> $cfg.pre-e2e"
+# The original entry is MOVED aside (a symlink stays a symlink, its target is
+# never written), and the new config is written to a temp file and renamed over
+# the path, so a link at $cfg is replaced rather than followed. down.sh moves
+# the backup back.
+if [ ! -e "$cfg.pre-e2e" ] && [ ! -L "$cfg.pre-e2e" ] \
+   && { [ -L "$cfg" ] || { [ -s "$cfg" ] && ! head -1 "$cfg" | grep -qF "$marker"; }; }; then
+  mv "$cfg" "$cfg.pre-e2e" || { echo "FATAL: could not back up $cfg"; exit 1; }
+  echo "backed up existing $cfg -> $cfg.pre-e2e"
 fi
 
-cat > "$cfg" <<TOML
+tmp_cfg="$(mktemp "$CODEX_HOME/.config.toml.XXXXXX")" || { echo "FATAL: mktemp in $CODEX_HOME"; exit 1; }
+cat > "$tmp_cfg" <<TOML
 $marker
 model_provider = "openrouter"
 model = "$OPENROUTER_MODEL"
@@ -92,5 +99,5 @@ http_headers = { "X-API-KEY" = "$API_KEY" }
 default_tools_approval_mode = "approve"
 tool_timeout_sec = 300
 TOML
-chmod 600 "$cfg"
+chmod 600 "$tmp_cfg" && mv -f "$tmp_cfg" "$cfg" || { rm -f "$tmp_cfg"; echo "FATAL: writing $cfg"; exit 1; }
 echo "configured: ChatGPT app -> OpenRouter $OPENROUTER_MODEL; MCP $MCP_SERVER_NAME -> $MCP_URL"
