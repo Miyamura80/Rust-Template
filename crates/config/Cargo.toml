@@ -12,6 +12,8 @@ path = "src/lib.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 config = { version = "0.15", features = ["yaml"] }
+# Reports keys the typed config ignores, so `config_set` can refuse a typo.
+serde_ignored = "0.1"
 
 [dev-dependencies]
 serial_test = "3"

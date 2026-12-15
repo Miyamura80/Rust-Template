@@ -135,6 +135,10 @@ A scenario is JSON in `scripts/scenarios/<name>.json`:
 }
 ```
 
+`app_uri` is checked against `/mcp`: `expect.tool_called` must declare it in
+`_meta.ui.resourceUri`, and the rendered frame's `<title>` must match the HTML
+served at that URI, so a leftover widget with the same text cannot pass.
+
 - `prompt`: typed verbatim. Short and human, and it **names the server**
   ("appctl notes"): the app has its own tools (browser, computer use) and a bare
   "show my notes" can go to those. Avoid the word "app": "open my appctl notes
@@ -190,7 +194,7 @@ the missing fact in the prompt rather than turning the prompt into instructions.
 | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | app frame never found, though the app log has `widget_frame_committed` | the app renders MCP Apps in an Electron `<webview>`, which Playwright's CDP attach skips: `cdp_webview_proxy.mjs` relabels webview targets as pages |
 | `Cannot take screenshot with 0 width`                                  | the host briefly sizes the webview to 0 while laying out the reply: screenshots retry and never fail the drive                                      |
-| in-frame click does nothing (no re-render, no error) | same 0-width webview, or the Notes app overflowing the chat column (its buttons sit past the visible edge): after ~6s the driver dispatches the click on the element itself (`click_fallback: true` in `pw_result`); the app handler and its `callServerTool` still run for real |
+| in-frame click does nothing (no re-render, no error) | same 0-width webview, or a host column too narrow to show the button: after ~6s the driver dispatches the click on the element itself (`click_fallback: true` in `pw_result`); the app handler and its `callServerTool` still run for real |
 | Playwright `_electron.launch` times out                                | app started with `--remote-debugging-port`, Playwright `connectOverCDP`                                                                             |
 | first launch shows onboarding                                          | driver picks a role + Continue, then "Go to ChatGPT" / Skip                                                                                         |
 | every launch after the first: "no CDP endpoint"                        | single-instance app: the driver kills its own app (by `--user-data-dir`) before and after each drive                                                |

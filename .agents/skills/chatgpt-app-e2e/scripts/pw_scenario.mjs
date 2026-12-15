@@ -84,6 +84,9 @@ const result = {
 	matched: [],
 	missing: want,
 	app_uri: sc.app_uri || null,
+	// The rendered iframe's document title; mcp_probe checks it against the
+	// app /mcp serves at app_uri, so a stray widget cannot pass for it.
+	frame_title: null,
 	frames: 0,
 	// Second-scenario (click -> callServerTool -> re-render) fields. `interacted` is
 	// the proof of a USER-initiated round-trip: the iframe called /mcp through the
@@ -314,6 +317,7 @@ try {
 		await win.waitForTimeout(1000);
 	}
 	result.frames = allPages().reduce((n, w) => n + w.frames().length, 0);
+	if (frame) result.frame_title = await frame.title().catch(() => null);
 
 	if (frame) {
 		// Let mount-time server calls (e.g. the Notes app's note_list refresh) settle first, so a

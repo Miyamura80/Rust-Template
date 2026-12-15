@@ -73,6 +73,13 @@ Mutating commands require an `Idempotency-Key` header:
   `idempotent-replayed: true`.
 - Same key and a different body: `422`.
 - Same key while the first request is still running: `409`.
+- A body the command rejects before it runs (a missing field, or a check in
+  `Command::validate`) does not use up the key: fix the body and retry with it.
+- A command that fails while running may already have changed something, so
+  its error is stored like a success: a retry with the same key replays that
+  error instead of running the command again. Use a new key to try again.
+- Stored results, successes and errors alike, are kept for 24 hours; after
+  that the key is free and a retry runs the command again.
 
 ```bash
 curl -X POST localhost:8080/api/v1/commands/note_create \

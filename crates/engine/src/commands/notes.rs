@@ -20,6 +20,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 const MAX_BODY: usize = 10_000;
+/// Longest `id` note_delete accepts (a UUID is 36).
+const MAX_ID: usize = 64;
 
 fn db_err(e: sqlx::Error) -> CommandError {
     CommandError::internal("the notes table could not be accessed", e)
@@ -57,13 +59,17 @@ impl Command for NoteCreate {
     fn risk(&self) -> Risk {
         Risk::Write
     }
-    async fn run(&self, input: NoteCreateInput, cx: &Ctx<'_>) -> Result<Note, CommandError> {
-        let body = input.body.trim().to_string();
+    fn validate(&self, input: &NoteCreateInput) -> Result<(), CommandError> {
+        let body = input.body.trim();
         if body.is_empty() || body.chars().count() > MAX_BODY {
             return Err(CommandError::InvalidInput(format!(
                 "body must be 1 to {MAX_BODY} characters"
             )));
         }
+        Ok(())
+    }
+    async fn run(&self, input: NoteCreateInput, cx: &Ctx<'_>) -> Result<Note, CommandError> {
+        let body = input.body.trim().to_string();
         let db = cx.db()?;
         let note = Note {
             id: uuid::Uuid::new_v4().to_string(),
@@ -174,6 +180,16 @@ impl Command for NoteDelete {
     fn risk(&self) -> Risk {
         Risk::Dangerous
     }
+    fn validate(&self, input: &NoteDeleteInput) -> Result<(), CommandError> {
+        // Ids are UUIDs; a cap keeps a stored failure (which names the id)
+        // small.
+        if input.id.is_empty() || input.id.len() > MAX_ID {
+            return Err(CommandError::InvalidInput(format!(
+                "id must be 1 to {MAX_ID} characters; call note_list for valid ids"
+            )));
+        }
+        Ok(())
+    }
     async fn run(
         &self,
         input: NoteDeleteInput,
@@ -261,8 +277,7 @@ mod tests {
         let caps = AppContext::default();
         let cx = Ctx::new(&caps);
         let err = NoteCreate
-            .run(NoteCreateInput { body: "".into() }, &cx)
-            .await
+            .validate(&NoteCreateInput { body: "".into() })
             .unwrap_err();
         assert!(matches!(err, CommandError::InvalidInput(_)));
         let err = NoteCreate

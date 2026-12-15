@@ -420,11 +420,22 @@ fn load_config() -> Result<AppConfig, ConfigError> {
 /// `candidate` instead of the live file. `config_set` uses this to validate
 /// a new override before it replaces the live one, so a rejected value is
 /// never visible to other processes.
-pub fn validate_local_override(candidate: &std::path::Path) -> Result<(), ConfigError> {
-    load_config_with_local(candidate).map(|_| ())
+///
+/// `Ok` holds the dotted paths of keys that no setting reads (a typo, or a
+/// setting that does not exist), from any source.
+pub fn validate_local_override(candidate: &std::path::Path) -> Result<Vec<String>, ConfigError> {
+    let mut ignored = Vec::new();
+    serde_ignored::deserialize::<_, _, AppConfig>(build_config(candidate)?, |path| {
+        ignored.push(path.to_string())
+    })?;
+    Ok(ignored)
 }
 
 fn load_config_with_local(local_config_path: &std::path::Path) -> Result<AppConfig, ConfigError> {
+    build_config(local_config_path)?.try_deserialize()
+}
+
+fn build_config(local_config_path: &std::path::Path) -> Result<Config, ConfigError> {
     // `APP_CONFIG_PATH` (full path to the primary YAML) overrides the default
     // location; production/local overrides are resolved next to it.
     let config_path = config_path();
@@ -457,7 +468,7 @@ fn load_config_with_local(local_config_path: &std::path::Path) -> Result<AppConf
         }
     }
 
-    builder.build()?.try_deserialize()
+    builder.build()
 }
 
 /// Settings that are lists of strings, settable as `a,b,c` from the env.

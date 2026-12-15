@@ -43,6 +43,7 @@ use serde_json::Value;
 mod api_keys;
 mod ask;
 mod config;
+mod config_file;
 mod doctor;
 mod greet;
 mod notes;
@@ -163,6 +164,15 @@ pub trait Command: Send + Sync + 'static {
         Risk::Read
     }
 
+    /// Checks on the input alone, run before [`run`](Self::run). An error
+    /// here means nothing happened: the REST idempotency layer frees the key
+    /// so a corrected request can reuse it. Put every input check that needs
+    /// no I/O here; an error from `run` is final for its key (it is stored
+    /// and replayed), since a side effect may already have happened.
+    fn validate(&self, _input: &Self::Input) -> Result<(), CommandError> {
+        Ok(())
+    }
+
     async fn run(&self, input: Self::Input, cx: &Ctx<'_>) -> Result<Self::Output, CommandError>;
 }
 
@@ -180,7 +190,20 @@ pub trait ErasedCommand: Send + Sync {
     fn risk(&self) -> Risk;
     fn input_schema(&self) -> Value;
     fn output_schema(&self) -> Value;
+    /// Deserialize `input` and run [`Command::validate`], without running it.
+    fn check_input(&self, input: &Value) -> Result<(), CommandError>;
     async fn run_json(&self, input: Value, cx: &Ctx<'_>) -> Result<Value, CommandError>;
+}
+
+/// An absent body is treated as an empty object so commands with no
+/// required fields (e.g. `ping`) can be called with `{}` or nothing.
+fn typed_input<I: serde::de::DeserializeOwned>(input: Value) -> Result<I, CommandError> {
+    let input = if input.is_null() {
+        Value::Object(Default::default())
+    } else {
+        input
+    };
+    serde_json::from_value(input).map_err(|e| CommandError::InvalidInput(e.to_string()))
 }
 
 #[async_trait]
@@ -203,16 +226,12 @@ impl<C: Command> ErasedCommand for C {
     fn output_schema(&self) -> Value {
         serde_json::to_value(schemars::schema_for!(C::Output)).unwrap_or(Value::Null)
     }
+    fn check_input(&self, input: &Value) -> Result<(), CommandError> {
+        Command::validate(self, &typed_input::<C::Input>(input.clone())?)
+    }
     async fn run_json(&self, input: Value, cx: &Ctx<'_>) -> Result<Value, CommandError> {
-        // An absent body is treated as an empty object so commands with no
-        // required fields (e.g. `ping`) can be called with `{}` or nothing.
-        let input = if input.is_null() {
-            Value::Object(Default::default())
-        } else {
-            input
-        };
-        let typed: C::Input =
-            serde_json::from_value(input).map_err(|e| CommandError::InvalidInput(e.to_string()))?;
+        let typed: C::Input = typed_input(input)?;
+        Command::validate(self, &typed)?;
         let out = Command::run(self, typed, cx).await?;
         serde_json::to_value(out).map_err(|e| CommandError::internal("serializing output", e))
     }

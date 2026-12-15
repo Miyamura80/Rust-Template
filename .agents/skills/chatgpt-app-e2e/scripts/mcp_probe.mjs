@@ -9,11 +9,16 @@
 //
 //   node mcp_probe.mjs assert <scenario.json>   # exit 0 PASS / 1 FAIL
 //   node mcp_probe.mjs calls <session.jsonl>    # print the calls/results of a rollout
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const E2E_HOME = process.env.E2E_HOME || path.join(os.homedir(), "chatgpt-e2e");
+// lib.sh exports both; the defaults match it for a probe run by hand.
+const API_KEY_FILE =
+	process.env.API_KEY_FILE || path.join(E2E_HOME, "rust_api_key.txt");
+const MCP_URL = process.env.MCP_URL || "http://127.0.0.1:8765/mcp";
 
 // {event: "call"|"result", tool, ok} rows from a rollout. Codex logs MCP calls in
 // two shapes depending on the build: an event_msg pair (mcp_tool_call_begin/_end,
@@ -73,7 +78,119 @@ function outputIsError(out) {
 	return typeof o.content === "string" ? outputIsError(o.content) : false;
 }
 
-function assertScenario(scenarioPath) {
+// One stateless 2026-07-28 request to appctl's /mcp with the harness key.
+async function rpc(method, params, name) {
+	const headers = {
+		"content-type": "application/json",
+		accept: "application/json, text/event-stream",
+		"mcp-protocol-version": "2026-07-28",
+		"mcp-method": method,
+		"x-api-key": readFileSync(API_KEY_FILE, "utf8").trim(),
+	};
+	if (name) headers["mcp-name"] = name;
+	const body = {
+		jsonrpc: "2.0",
+		id: 1,
+		method,
+		params: {
+			...params,
+			_meta: {
+				"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+				"io.modelcontextprotocol/clientInfo": {
+					name: "e2e-probe",
+					version: "0",
+				},
+				"io.modelcontextprotocol/clientCapabilities": {},
+			},
+		},
+	};
+	const res = await fetch(MCP_URL, {
+		method: "POST",
+		headers,
+		body: JSON.stringify(body),
+		// run_test.sh does not bound this process; a stalled /mcp must fail.
+		signal: AbortSignal.timeout(30_000),
+	});
+	const text = await res.text();
+	const json = (t) => {
+		try {
+			return JSON.parse(t);
+		} catch {
+			return null;
+		}
+	};
+	const msg =
+		json(text) ??
+		text
+			.split("\n")
+			.filter((l) => l.startsWith("data:"))
+			.map((l) => json(l.slice(5).trim()))
+			.find(Boolean);
+	if (!res.ok || !msg || msg.error)
+		throw new Error(
+			`${method}: HTTP ${res.status} ${JSON.stringify(msg?.error ?? text.slice(0, 200))}`,
+		);
+	return msg.result;
+}
+
+// Compare as document.title would read it: entities decoded, whitespace
+// collapsed.
+const ENTITIES = {
+	amp: "&",
+	lt: "<",
+	gt: ">",
+	quot: '"',
+	apos: "'",
+	nbsp: " ",
+};
+const titleOf = (html) => {
+	const raw = /<title>([^<]*)<\/title>/i.exec(html || "")?.[1];
+	if (raw == null) return null;
+	return raw
+		.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+			if (e[0] !== "#") return ENTITIES[e.toLowerCase()] ?? m;
+			const n =
+				e[1] === "x" || e[1] === "X"
+					? parseInt(e.slice(2), 16)
+					: Number(e.slice(1));
+			return String.fromCodePoint(n);
+		})
+		.replace(/\s+/g, " ")
+		.trim();
+};
+
+// The iframe must be the app at sc.app_uri: the tool under test declares that
+// URI on /mcp, and the frame's title is the title of the HTML served there.
+export async function checkAppUri(sc, pw) {
+	const fails = [];
+	const tool = sc.expect?.tool_called;
+	try {
+		const { tools = [] } = await rpc("tools/list", {});
+		const t = tools.find((x) => x.name === tool);
+		const declared = t?._meta?.ui?.resourceUri ?? t?._meta?.["ui/resourceUri"];
+		if (declared !== sc.app_uri)
+			fails.push(
+				`tool '${tool}' declares app ${JSON.stringify(declared)}, scenario expects ${sc.app_uri}`,
+			);
+		const { contents = [] } = await rpc(
+			"resources/read",
+			{ uri: sc.app_uri },
+			sc.app_uri,
+		);
+		const served = titleOf(contents[0]?.text);
+		if (!served)
+			fails.push(`${sc.app_uri} served no <title> to compare against`);
+		else if (pw.rendered && pw.frame_title !== served)
+			fails.push(
+				`rendered iframe is titled ${JSON.stringify(pw.frame_title)}, but ${sc.app_uri} is ${JSON.stringify(served)}`,
+			);
+	} catch (e) {
+		fails.push(`could not check ${sc.app_uri} on ${MCP_URL}: ${e.message}`);
+	}
+	return fails;
+}
+
+async function assertScenario(scenarioPath) {
 	const sc = JSON.parse(readFileSync(scenarioPath, "utf8"));
 	const name = path.basename(scenarioPath, ".json");
 	const exp = sc.expect || {};
@@ -135,6 +252,8 @@ function assertScenario(scenarioPath) {
 				`missing=${JSON.stringify(pw.missing)} frames=${pw.frames}`,
 		);
 	}
+	if (sc.app_uri && (exp.app_rendered ?? true))
+		fails.push(...(await checkAppUri(sc, pw)));
 	// --- user-initiated click -> callServerTool -> re-render ---
 	// The iframe's callServerTool goes app -> host -> /mcp without the model, so it
 	// need not show in the rollout; the re-rendered DOM is the proof.
@@ -156,8 +275,15 @@ function assertScenario(scenarioPath) {
 	return fails.length ? 1 : 0;
 }
 
-const [cmd, arg] = process.argv.slice(2);
-if (cmd === "assert" && arg) process.exit(assertScenario(arg));
+// Run as a script only, so the checks can be imported on their own.
+// argv[1] may be a symlink; import.meta.url is always the real path.
+const main =
+	!!process.argv[1] &&
+	import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+const [cmd, arg] = main ? process.argv.slice(2) : [];
+if (!main) {
+	/* imported */
+} else if (cmd === "assert" && arg) process.exit(await assertScenario(arg));
 else if (cmd === "calls" && arg)
 	for (const r of sessionEvents(arg)) console.log(JSON.stringify(r));
 else {

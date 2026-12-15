@@ -8,7 +8,7 @@
 //! surface and still leave a compiling project.
 
 // `call` is also the operator entry point for CLI-only commands such as
-// `api_key_create`, so a server-only build keeps it.
+// `api_key_create`, so a server-only build keeps it (but not `list`).
 #[cfg(any(feature = "cli", feature = "http-api"))]
 mod call;
 #[cfg(feature = "http-api")]
@@ -47,7 +47,7 @@ enum Commands {
     Mcp,
 
     /// List the commands available on the CLI.
-    #[cfg(any(feature = "cli", feature = "http-api"))]
+    #[cfg(feature = "cli")]
     List {
         /// Output JSON schemas instead of a table.
         #[arg(long)]
@@ -184,7 +184,7 @@ async fn main() {
             }
         }
         Commands::Mcp => mcp::run().await,
-        #[cfg(any(feature = "cli", feature = "http-api"))]
+        #[cfg(feature = "cli")]
         Commands::List { json } => call::cmd_list(&CommandRegistry::new(), json),
         #[cfg(any(feature = "cli", feature = "http-api"))]
         Commands::Call { cmd, args, timeout } => {

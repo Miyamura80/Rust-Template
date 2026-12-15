@@ -24,5 +24,5 @@
 - [ ] Run a real 2026-07-28 client (MCPJam, rmcp client) through `input_required` rounds
 - [ ] Sampling and `roots/list` in MRTR rounds (only form elicitation today)
 - [ ] Run the nextest `fast` tier in CI
-- [ ] Notes app: responsive layout so Add/Delete fit a narrow host column
-- [ ] ChatGPT e2e: verify the rendered frame is the scenario's `ui://` app, not only its text
+- [x] Notes app: responsive layout so Add/Delete fit a narrow host column
+- [x] ChatGPT e2e: verify the rendered frame is the scenario's `ui://` app, not only its text

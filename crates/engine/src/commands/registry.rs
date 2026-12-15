@@ -114,6 +114,20 @@ impl CommandRegistry {
         crate::auth::authorize(cx.identity.as_ref(), &entry.schema)
     }
 
+    /// Check that `args` deserialize as `name`'s input and pass
+    /// `Command::validate`, without running it. Scopes are not checked: call
+    /// `authorize` first. A transport that records the outcome of a call
+    /// (idempotency) checks this first, so a request rejected before the
+    /// command ran is not kept.
+    pub fn check_input(
+        &self,
+        surface: Surface,
+        name: &str,
+        args: &Value,
+    ) -> Result<(), CommandError> {
+        self.entry(surface, name)?.cmd.check_input(args)
+    }
+
     /// Look up, check exposure and scopes, deserialize `args`, run, and
     /// serialize the typed `Output`. Every transport goes through here, so the
     /// visibility and auth rules ([`crate::auth::authorize`]) are enforced once.

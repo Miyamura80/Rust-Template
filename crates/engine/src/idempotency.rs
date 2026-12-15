@@ -127,6 +127,23 @@ impl<'a> IdempotencyStore<'a> {
         if inserted == 1 {
             return Ok(Claim::Acquired);
         }
+        // The competing claim was released between our insert and read:
+        // transient, the client may retry.
+        Ok(self
+            .peek(user_id, route, key, hash)
+            .await?
+            .unwrap_or(Claim::InFlight))
+    }
+
+    /// What `claim` would answer for a key that is already taken, without
+    /// taking a free one: `None` when the key is unused.
+    pub async fn peek(
+        &self,
+        user_id: &str,
+        route: &str,
+        key: &str,
+        hash: &str,
+    ) -> Result<Option<Claim>, sqlx::Error> {
         let row: Option<StoredRow> = sqlx::query_as(
             "SELECT request_hash, status_code, response_body, completed_at FROM idempotency_keys \
              WHERE user_id = $1 AND route = $2 AND idempotency_key = $3",
@@ -136,19 +153,16 @@ impl<'a> IdempotencyStore<'a> {
         .bind(key)
         .fetch_optional(self.db.pool())
         .await?;
-        Ok(match row {
-            // The competing claim was released between our insert and read:
-            // transient, the client may retry.
-            None => Claim::InFlight,
-            Some((h, _, _, _)) if h != hash => Claim::PayloadMismatch,
-            Some((_, _, _, None)) => Claim::InFlight,
-            Some((_, status, body, Some(_))) => Claim::Replay {
+        Ok(row.map(|row| match row {
+            (h, _, _, _) if h != hash => Claim::PayloadMismatch,
+            (_, _, _, None) => Claim::InFlight,
+            (_, status, body, Some(_)) => Claim::Replay {
                 status: status.and_then(|s| u16::try_from(s).ok()).unwrap_or(200),
                 body: body
                     .and_then(|b| serde_json::from_str(&b).ok())
                     .unwrap_or(Value::Null),
             },
-        })
+        }))
     }
 
     pub async fn complete(
