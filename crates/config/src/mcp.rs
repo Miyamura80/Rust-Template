@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// MCP transport settings (`/mcp` on `appctl serve`, and `appctl mcp`).
-#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 pub struct McpConfig {
     /// `Host` header values accepted on `/mcp` besides loopback (the
     /// DNS-rebinding guard). Add the public hostname when deploying.
@@ -42,5 +42,23 @@ impl McpConfig {
             .map(str::trim)
             .filter(|k| !k.is_empty())
             .map(str::as_bytes)
+    }
+}
+
+// Manual Debug: the requestState key is a secret and must not reach logs.
+impl std::fmt::Debug for McpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpConfig")
+            .field("allowed_hosts", &self.allowed_hosts)
+            .field("allowed_origins", &self.allowed_origins)
+            .field("instructions", &self.instructions)
+            .field("disable_enhancers", &self.disable_enhancers)
+            .field("disable_apps", &self.disable_apps)
+            .field(
+                "request_state_key",
+                &self.request_state_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("request_state_ttl_secs", &self.request_state_ttl_secs)
+            .finish()
     }
 }

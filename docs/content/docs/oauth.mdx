@@ -93,10 +93,12 @@ Each bearer value that does not start with `sk_` is validated as a JWT:
   HMAC tokens are refused. The key is chosen by `kid` from the authorization
   server's JWKS, cached for `jwks_cache_secs` and refetched early (at most
   every 30 seconds) when a token names an unknown `kid`. If the JWKS cannot be
-  fetched at all, the request gets `503`.
+  fetched and none is cached yet, the request gets `503`; once a set is
+  cached, a failed refresh keeps serving it (including keys the server may
+  since have rotated out) until a fetch succeeds.
 - **Claims**: `iss` equals `oauth.issuer`; `aud` contains `oauth.resource`
   (tokens minted for another resource are refused, never passed through);
-  `exp` and `nbf` hold within `leeway_secs`; `sub` is present and becomes the
+  `exp` is required and, like `nbf` when present, holds within `leeway_secs`; `sub` is present and becomes the
   caller's identity. API-key `user_id`s and OAuth `sub`s share one namespace,
   so an API key created for a user's `sub` sees the same data.
 - **Discovery**: with no `jwks_url`, the `jwks_uri` comes from the issuer's

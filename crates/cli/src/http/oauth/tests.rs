@@ -114,6 +114,16 @@ fn scopes_map_onto_the_template_scopes() {
         vec!["services:read"]
     );
     assert!(r.map_scopes(&None, &None).is_empty());
+    // `services:*` passes through on purpose: the engine reads it as both.
+    assert_eq!(r.map_scopes(&s("services:*"), &None), vec!["services:*"]);
+    // With both claims, `scope` wins and `scp` is ignored.
+    assert_eq!(
+        r.map_scopes(
+            &s("services:read"),
+            &Some(Scp::One("services:execute".into()))
+        ),
+        vec!["services:read"]
+    );
 }
 
 #[test]

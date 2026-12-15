@@ -55,4 +55,3 @@ tempfile = "3.27.0"
 # Test-only: mint an ES256 key pair and an in-test JWKS (no network).
 ring = "0.17"
 base64 = "0.22"
-jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }

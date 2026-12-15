@@ -73,6 +73,12 @@ impl ServeSettings {
         let server = &cfg.server;
         let secs = server.request_timeout_secs.filter(|&s| s > 0).unwrap_or(30);
         let oauth = oauth::ResourceServer::from_config(&cfg.oauth)?;
+        if oauth.is_some() && !cfg!(feature = "mcp") {
+            return Err(
+                "oauth.enabled protects /mcp, which this build leaves out (no `mcp` feature)"
+                    .into(),
+            );
+        }
         if oauth.is_some() && !cfg.auth_enabled() {
             return Err("oauth.enabled needs auth on; set auth.enabled: true".into());
         }

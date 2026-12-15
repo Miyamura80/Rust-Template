@@ -30,8 +30,9 @@ use std::sync::Arc;
 const MAX_MCP_BODY: usize = 16 * 1024 * 1024;
 
 fn presented_key(headers: &HeaderMap) -> Option<&str> {
-    if let Some(k) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
-        return Some(k.trim());
+    // An empty x-api-key is treated as absent, so it cannot mask a bearer.
+    if let Some(k) = x_api_key(headers) {
+        return Some(k);
     }
     headers
         .get(header::AUTHORIZATION)
@@ -39,6 +40,14 @@ fn presented_key(headers: &HeaderMap) -> Option<&str> {
         .and_then(|v| v.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, key)| key.trim())
+}
+
+fn x_api_key(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
 }
 
 fn unauthorized(message: &str) -> ApiError {
@@ -97,7 +106,7 @@ pub(super) async fn require_mcp_auth(
         ApiError::from(CommandError::Unauthorized(msg.to_owned()))
             .with_header(header::WWW_AUTHENTICATE, rs.challenge_401(invalid))
     };
-    let from_header = req.headers().get("x-api-key").is_some();
+    let from_header = x_api_key(req.headers()).is_some();
     let Some(raw) = presented_key(req.headers())
         .filter(|k| !k.is_empty())
         .map(str::to_owned)

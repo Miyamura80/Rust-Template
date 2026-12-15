@@ -269,6 +269,17 @@ mod mcp {
         assert_eq!(notes.len(), 1, "{listed}");
     }
 
+    #[tokio::test]
+    async fn an_empty_x_api_key_does_not_hide_the_bearer_token() {
+        let f = fixture().await;
+        let t = f.signer.token("k1", claims("services:read"));
+        let mut req = call(Some(&t), "tools/list", json!({}));
+        req.headers_mut()
+            .insert("x-api-key", axum::http::HeaderValue::from_static(""));
+        let resp = f.app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
     async fn assert_invalid(f: &Fixture, token: &str, why: &str) {
         let resp = f
             .app

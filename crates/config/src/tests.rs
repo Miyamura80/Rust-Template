@@ -196,6 +196,7 @@ fn test_frontend_config_sanitization() {
     config.perplexity_api_key = Some("secret-perplexity".into());
     config.gemini_api_key = Some("secret-gemini".into());
     config.mcp.request_state_key = Some("secret-request-state-key".into());
+    assert!(!format!("{:?}", config.mcp).contains("secret-request-state-key"));
 
     let full_json = serde_json::to_string(&config).unwrap();
     for leaked in [
