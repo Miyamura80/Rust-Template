@@ -96,7 +96,7 @@ impl ResourceServer {
             .map(str::trim)
             .filter(|u| !u.is_empty())
         {
-            check_url("oauth.jwks_url", u)?;
+            jwks::check_fetch_url("oauth.jwks_url", u)?;
         }
         let jwks = jwks::JwksCache::new(
             cfg.jwks_url.as_deref(),

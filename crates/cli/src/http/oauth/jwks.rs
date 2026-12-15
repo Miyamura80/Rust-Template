@@ -189,6 +189,18 @@ impl JwksCache {
     }
 }
 
+/// Startup check for a configured `jwks_url`: a fetch endpoint, so a query
+/// is fine, but the transport rule of [`secure`] applies.
+pub(crate) fn check_fetch_url(key: &str, value: &str) -> Result<(), String> {
+    match reqwest::Url::parse(value) {
+        Ok(u) if secure(&u) => Ok(()),
+        Ok(_) => Err(format!(
+            "{key} must be an https URL (http only for localhost) (got {value:?})"
+        )),
+        Err(e) => Err(format!("{key} is not a URL: {e} (got {value:?})")),
+    }
+}
+
 /// https, or plain http to a loopback host (local dev and tests).
 fn secure(url: &reqwest::Url) -> bool {
     match url.scheme() {

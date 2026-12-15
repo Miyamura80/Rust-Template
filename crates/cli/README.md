@@ -16,14 +16,14 @@ cargo build -p appctl
 
 ## Subcommands
 
-| Subcommand | What it does |
-|------------|--------------|
-| `list` | Commands available on the CLI, with descriptions |
-| `call <cmd> --args '{...}'` | Run one command, print its output as JSON |
-| `serve [--host] [--port]` | REST + MCP on one port (defaults from `APP__SERVER__*`) |
-| `mcp` | MCP over stdio, for hosts that spawn a child process |
-| `new <name>` | Scaffold `crates/engine/src/commands/<name>.rs` |
-| `init` | Rename, prune features, write `.env` |
+| Subcommand                  | What it does                                            |
+| --------------------------- | ------------------------------------------------------- |
+| `list`                      | Commands available on the CLI, with descriptions        |
+| `call <cmd> --args '{...}'` | Run one command, print its output as JSON               |
+| `serve [--host] [--port]`   | REST + MCP on one port (defaults from `APP__SERVER__*`) |
+| `mcp`                       | MCP over stdio, for hosts that spawn a child process    |
+| `new <name>`                | Scaffold `crates/engine/src/commands/<name>.rs`         |
+| `init`                      | Rename, prune features, write `.env`                    |
 
 ```bash
 appctl call ping

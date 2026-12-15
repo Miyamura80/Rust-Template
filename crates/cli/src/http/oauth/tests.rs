@@ -164,4 +164,7 @@ fn a_plain_http_jwks_url_is_refused() {
     assert!(err.contains("oauth.jwks_url"), "{err}");
     c.jwks_url = Some("http://localhost:9000/jwks".into());
     assert!(ResourceServer::from_config(&c).is_ok());
+    // A query is fine on a fetch endpoint.
+    c.jwks_url = Some("https://auth.example.com/jwks?appid=mcp".into());
+    assert!(ResourceServer::from_config(&c).is_ok());
 }

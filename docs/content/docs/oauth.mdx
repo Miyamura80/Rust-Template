@@ -40,9 +40,10 @@ oauth:
 Every scalar has an `APP__OAUTH__*` env override (`APP__OAUTH__ENABLED=true`,
 `APP__OAUTH__ISSUER=...`, `APP__OAUTH__RESOURCE=...`); the two lists take a
 comma-separated value (`APP__OAUTH__SCOPES_SUPPORTED=a,b`). `scope_map` is
-YAML only. `issuer`, `resource` and `jwks_url` must be `https` URLs without a
-query or fragment (plain `http` is allowed for `localhost`); a discovered
-`jwks_uri` and any redirect are held to the same rule. `resource` is used
+YAML only. `issuer` and `resource` must be `https` URLs without a query or
+fragment, and `jwks_url` an `https` URL (plain `http` is allowed for
+`localhost` in all three); a discovered `jwks_uri` and any redirect must be
+`https` too. `resource` is used
 exactly as written, trailing slash included, so set it to the URL clients
 call. When OAuth is off, nothing
 on this page applies and behaviour is exactly as before.

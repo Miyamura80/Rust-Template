@@ -20,15 +20,15 @@ requests into `CommandRegistry::call` and results back out.
 
 ## Modules
 
-| Module | Purpose |
-|--------|---------|
-| `commands` | `Command` trait, `CommandRegistry`, built-in commands (`notes`, `ask`, `api_keys`, `doctor`, `config`, `ping`, `greet`) |
-| `context` | `AppContext` (shared DB + LLM) and per-call `Ctx` (`request_id`, `identity`, `db()`, `llm()`) |
-| `db` | sqlx `Any` pool: SQLite or Postgres chosen by URL; portable migrations |
-| `auth` | API keys (`sk_`, SHA-256 at rest) and scopes |
-| `idempotency` | Storage behind the REST `Idempotency-Key` contract |
-| `llm` | `LlmOps`, `LlmClient` (`provider/model`, retries, fallback model), `FakeLlm` |
-| `error` | `CommandError`, `ErrorCode` |
+| Module        | Purpose                                                                                                                 |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `commands`    | `Command` trait, `CommandRegistry`, built-in commands (`notes`, `ask`, `api_keys`, `doctor`, `config`, `ping`, `greet`) |
+| `context`     | `AppContext` (shared DB + LLM) and per-call `Ctx` (`request_id`, `identity`, `db()`, `llm()`)                           |
+| `db`          | sqlx `Any` pool: SQLite or Postgres chosen by URL; portable migrations                                                  |
+| `auth`        | API keys (`sk_`, SHA-256 at rest) and scopes                                                                            |
+| `idempotency` | Storage behind the REST `Idempotency-Key` contract                                                                      |
+| `llm`         | `LlmOps`, `LlmClient` (`provider/model`, retries, fallback model), `FakeLlm`                                            |
+| `error`       | `CommandError`, `ErrorCode`                                                                                             |
 
 ## Usage
 
