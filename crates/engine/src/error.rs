@@ -90,9 +90,11 @@ impl CommandError {
         }
     }
 
-    /// True when re-running the same request would fail the same way: bad
-    /// input, unknown target, missing auth, or a dependency that is not
-    /// configured. Says nothing about side effects: use
+    /// True when running the same request again right away would fail too:
+    /// bad input, unknown target, missing auth, or a dependency that is not
+    /// configured or is down for now (a later retry may then succeed). The
+    /// MCP enhancer uses it to return the error instead of re-running the
+    /// tool headless. Says nothing about side effects: use
     /// `Command::validate` to reject input before anything happens.
     pub fn is_client_error(&self) -> bool {
         matches!(
