@@ -81,11 +81,7 @@ pub(super) fn lock_override(
     wait: std::time::Duration,
 ) -> Result<std::fs::File, CommandError> {
     let lock_path = path.with_file_name(".global_config.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
+    let file = open_lock_file(&lock_path, path)
         .map_err(|e| CommandError::internal("opening the config lock file", e))?;
     let deadline = std::time::Instant::now() + wait;
     loop {
@@ -104,6 +100,42 @@ pub(super) fn lock_override(
             }
         }
     }
+}
+
+/// Open the lock file read-only (an advisory lock needs no write access),
+/// creating it empty and world-readable when missing, owned like the override
+/// file `live` where possible. Whoever runs `config_set` first (root, say),
+/// the override's owner can still take the lock afterwards.
+fn open_lock_file(
+    lock_path: &std::path::Path,
+    live: &std::path::Path,
+) -> std::io::Result<std::fs::File> {
+    match std::fs::File::open(lock_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        other => return other,
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        opts.mode(0o644);
+        let f = opts.open(lock_path)?;
+        // `mode` is filtered by the umask; the file is empty, so 0644 is safe.
+        f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        if let Ok(m) = std::fs::metadata(live) {
+            // Best effort: only root can give the file away, and 0644 already
+            // lets any user open it for the lock.
+            let _ = std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid()));
+        }
+        drop(f);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = live;
+        drop(opts.open(lock_path)?);
+    }
+    std::fs::File::open(lock_path)
 }
 
 #[cfg(test)]
@@ -132,6 +164,32 @@ mod lock_tests {
         assert!(matches!(err, CommandError::Conflict(_)), "{err}");
         drop(held);
         assert!(lock_override(&live, Duration::ZERO).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_lock_file_still_locks() {
+        // A lock file another user created (here: one we cannot write) must
+        // not stop the next config_set from taking the lock.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join(".global_config.yaml");
+        let lock = dir.path().join(".global_config.lock");
+        std::fs::write(&lock, "").unwrap();
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(lock_override(&live, Duration::ZERO).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_lock_file_is_readable_by_everyone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join(".global_config.yaml");
+        drop(lock_override(&live, Duration::ZERO).unwrap());
+        let lock = dir.path().join(".global_config.lock");
+        let mode = std::fs::metadata(lock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
     }
 }
 
