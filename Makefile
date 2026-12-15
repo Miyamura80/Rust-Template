@@ -202,6 +202,7 @@ knip: ## Find unused files, dependencies, and exports
 audit: ## Audit dependencies for vulnerabilities
 	@echo "$(YELLOW)🔍 Auditing frontend dependencies...$(RESET)"
 	bun audit
+	@echo "$(YELLOW)🔍 docs$(RESET)"; (cd docs && bun audit) || exit 1
 	@for d in $(APPS); do echo "$(YELLOW)🔍 $$d$(RESET)"; (cd $$d && bun audit) || exit 1; done
 	@echo "$(YELLOW)🔍 Auditing Rust dependencies...$(RESET)"
 	@if command -v cargo-deny > /dev/null 2>&1; then \
