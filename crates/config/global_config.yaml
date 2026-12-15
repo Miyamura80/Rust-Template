@@ -36,6 +36,20 @@ auth:
   enabled: null
 
 ########################################################
+# Rate limiting (in memory, per process, on /api/v1/commands and /mcp)
+########################################################
+rate_limit:
+  # Keyed by the authenticated subject (API-key owner); by client IP when auth
+  # is off. Over the limit: 429 with Retry-After.
+  enabled: true
+  requests_per_minute: 600
+  burst: 60
+  # Most subjects tracked at once; idle buckets are evicted first.
+  max_tracked: 100000
+  # Key anonymous traffic by X-Forwarded-For. Only behind a trusted proxy.
+  trust_forwarded_for: false
+
+########################################################
 # MCP (/mcp on appctl serve, and appctl mcp over stdio)
 ########################################################
 mcp:
@@ -91,10 +105,10 @@ logging:
       show_for_warning: true
       show_for_error: true
   levels:
-    debug: false  # Suppress all debug logs
-    info: true    # Show info logs
+    debug: false # Suppress all debug logs
+    info: true # Show info logs
     warning: true # Show warning logs
-    error: true   # Show error logs
+    error: true # Show error logs
     critical: true # Show critical logs
   redaction:
     enabled: true
@@ -115,5 +129,3 @@ logging:
       - name: "GENERIC_KEY"
         regex: "(?i:(?:api[_-]?key|project[_-]?key|secret[_-]?key)[=:\\s]+['\"]?[a-zA-Z0-9_\\-]{16,}['\"]?)"
         placeholder: "[REDACTED_KEY]"
-
-
