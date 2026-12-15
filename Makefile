@@ -177,6 +177,9 @@ FLAKY_RUNS ?= 3
 
 test_flaky: check_nextest ## Repeat fast tests to detect flaky tests (FLAKY_RUNS=3; nextest)
 	@echo "$(GREEN)🧪Running Flaky Test Detection ($(FLAKY_RUNS) runs)...$(RESET)"
+	@case "$(FLAKY_RUNS)" in \
+		''|*[!0-9]*|0) echo "$(RED)Error: FLAKY_RUNS must be a positive integer$(RESET)"; exit 1;; \
+	esac
 	@for i in $$(seq $(FLAKY_RUNS)); do \
 		echo "Run $$i..."; \
 		$(NEXTEST) --profile fast --retries 0 || exit 1; \

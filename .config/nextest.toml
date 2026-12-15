@@ -12,18 +12,21 @@
 #   - by name: its fn, or any module on its path, starts with `slow_` or
 #     `nondeterministic_` (e.g. `mod slow_pg { .. }`, `fn nondeterministic_llm_smoke`);
 #   - by listing it here: add `| test(=module::path::name)` or
-#     `| binary(<integration-test file stem>)` to that tier's expression.
-# The tier expressions appear in more than one profile: keep the copies identical.
+#     `| binary(<integration-test file stem>)` to BOTH that tier's expression
+#     AND the matching line inside `fast`'s `not ( .. )`, or it runs in both.
+# Each tier's expression appears twice (its own profile, and negated in
+# `fast`): keep the copies identical.
 
 [profile.default]
 # Report anything over 30s as slow; candidates for the slow tier.
 slow-timeout = { period = "30s" }
 
 [profile.fast]
+# First line in the parens: copy of [profile.slow]; second: [profile.nondeterministic].
 default-filter = """
 not (
-    test(/(^|::)slow_/)
-  | test(/(^|::)nondeterministic_/)
+    (test(/(^|::)slow_/))
+  | (test(/(^|::)nondeterministic_/))
 )
 """
 
