@@ -210,6 +210,14 @@ fn a_partial_scope_map_keeps_the_unmapped_template_scope() {
         step_up.to_str().unwrap().contains("scope=\"mcp:write\""),
         "{step_up:?}"
     );
+    // A template name used as a key is listed once, not twice.
+    let mut c = cfg("https://api.example.com/mcp");
+    c.scope_map
+        .insert("services:read".into(), "services:execute".into());
+    assert_eq!(
+        rs(&c).metadata()["scopes_supported"],
+        json!(["services:read"])
+    );
 }
 
 #[test]

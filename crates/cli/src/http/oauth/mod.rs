@@ -300,7 +300,10 @@ fn scopes_supported(cfg: &OAuthConfig) -> Vec<String> {
     let mapped = |t: &String| cfg.scope_map.values().any(|m| m == t);
     let mut keys: Vec<String> = cfg.scope_map.keys().cloned().collect();
     keys.sort();
-    let kept = default.into_iter().filter(|t| !mapped(t));
+    // A template name used as a key is already among the keys.
+    let kept = default
+        .into_iter()
+        .filter(|t| !mapped(t) && !cfg.scope_map.contains_key(t));
     kept.chain(keys).collect()
 }
 
