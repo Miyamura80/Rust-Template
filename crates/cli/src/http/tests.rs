@@ -182,3 +182,34 @@ async fn greet_validation_error_maps_to_400() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert_eq!(body_json(resp).await["error"]["code"], "INVALID_INPUT");
 }
+
+#[tokio::test]
+async fn an_origin_allowlist_exposes_the_auth_challenge_and_retry_after() {
+    let app = build_app(
+        AppState {
+            caps: Arc::new(AppContext::default()),
+            registry: Arc::new(CommandRegistry::new()),
+            auth_required: false,
+        },
+        &ServeSettings {
+            cors_allow_origins: vec!["https://app.example.com".into()],
+            ..ServeSettings::default()
+        },
+    );
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .header("origin", "https://app.example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let exposed = resp.headers()["access-control-expose-headers"]
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(exposed.contains("www-authenticate"), "{exposed}");
+    assert!(exposed.contains("retry-after"), "{exposed}");
+}

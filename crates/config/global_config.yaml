@@ -50,6 +50,30 @@ rate_limit:
   trust_forwarded_for: false
 
 ########################################################
+# OAuth 2.1 resource server for /mcp (opt-in; the template is never the
+# authorization server). See docs/content/docs/oauth.mdx.
+########################################################
+oauth:
+  enabled: false
+  # The authorization server's issuer; JWT `iss` must equal it exactly.
+  issuer: ""
+  # Canonical URI of this MCP endpoint, e.g. https://api.example.com/mcp. JWT
+  # `aud` must contain it; metadata is served at
+  # /.well-known/oauth-protected-resource/mcp (and at the root).
+  resource: ""
+  # null = discover from the issuer's RFC 8414 / OpenID metadata.
+  jwks_url: null
+  # Advertised in the metadata document; empty = [issuer].
+  authorization_servers: []
+  scopes_supported: ["services:read", "services:execute"]
+  # Authorization-server scope -> services:read / services:execute.
+  scope_map: {}
+  # Keep accepting sk_ API keys on /mcp next to JWTs.
+  allow_sk_keys: true
+  jwks_cache_secs: 600
+  leeway_secs: 30
+
+########################################################
 # MCP (/mcp on appctl serve, and appctl mcp over stdio)
 ########################################################
 mcp:
@@ -62,6 +86,13 @@ mcp:
   # enhancers but attach no ui:// apps.
   disable_enhancers: false
   disable_apps: false
+  # HMAC key (32+ bytes) for the requestState of 2026-07-28 elicitation
+  # rounds. Secret: set it via APP__MCP__REQUEST_STATE_KEY, identically on every
+  # replica, and give the server a database (the single-use record lives there).
+  # Unset = random per process (pending questions die on restart).
+  request_state_key: null
+  # Seconds the user has to answer such a question (null = 600).
+  request_state_ttl_secs: null
 
 ########################################################
 # LLMs

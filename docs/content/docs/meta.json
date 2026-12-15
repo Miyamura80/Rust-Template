@@ -1,4 +1,4 @@
 {
 	"title": "Documentation",
-	"pages": ["index", "test", "api", "tools"]
+	"pages": ["index", "test", "api", "oauth", "tools"]
 }

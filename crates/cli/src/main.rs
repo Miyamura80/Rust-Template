@@ -127,6 +127,11 @@ pub(crate) async fn load_caps_lenient() -> engine::AppContext {
 #[cfg(feature = "http-api")]
 async fn serve(host: Option<String>, port: Option<u16>) {
     let cfg = config_or_exit();
+    // Pure config checks first, before any database connection.
+    let settings = http::ServeSettings::from_config(cfg).unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    });
     let caps = connect(cfg, true).await;
     let auth_required = cfg.auth_enabled();
     if auth_required && caps.db().is_none() {
@@ -147,7 +152,6 @@ async fn serve(host: Option<String>, port: Option<u16>) {
     };
     let host = host.unwrap_or_else(|| cfg.server.host.clone());
     let port = port.unwrap_or(cfg.server.port);
-    let settings = http::ServeSettings::from_config(cfg);
     if let Err(e) = http::run_server(&host, port, state, &settings).await {
         eprintln!("error: {e:#}");
         std::process::exit(1);

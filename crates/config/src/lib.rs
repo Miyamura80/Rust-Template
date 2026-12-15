@@ -14,8 +14,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::RwLock;
 
+mod mcp;
 mod security;
-pub use security::RateLimitConfig;
+pub use mcp::McpConfig;
+pub use security::{OAuthConfig, RateLimitConfig};
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct AppConfig {
@@ -38,6 +40,8 @@ pub struct AppConfig {
     pub auth: AuthConfig,
     #[serde(default)]
     pub rate_limit: RateLimitConfig,
+    #[serde(default)]
+    pub oauth: OAuthConfig,
     #[serde(default)]
     pub features: HashMap<String, bool>,
 
@@ -168,6 +172,12 @@ impl AppConfig {
         } else if self.rate_limit.requests_per_minute == 0 {
             warnings.push("rate_limit.requests_per_minute is 0, which disables rate limiting");
         }
+        if self.mcp.request_state_key().is_some_and(|k| k.len() < 32) {
+            warnings.push("mcp.request_state_key is shorter than 32 bytes and will be ignored");
+        }
+        if self.mcp.request_state_ttl_secs == Some(0) {
+            warnings.push("mcp.request_state_ttl_secs is 0, so the 600-second default is used");
+        }
         if self.server.cors_allow_origins.is_empty() {
             warnings.push("CORS is permissive (any origin); set server.cors_allow_origins");
         }
@@ -216,28 +226,6 @@ impl DatabaseConfig {
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
     }
-}
-
-/// MCP transport settings (`/mcp` on `appctl serve`, and `appctl mcp`).
-#[derive(Debug, Deserialize, Serialize, Clone, Default)]
-pub struct McpConfig {
-    /// `Host` header values accepted on `/mcp` besides loopback (the
-    /// DNS-rebinding guard). Add the public hostname when deploying.
-    #[serde(default)]
-    pub allowed_hosts: Vec<String>,
-    /// Browser `Origin`s accepted on `/mcp`; empty disables Origin checks.
-    #[serde(default)]
-    pub allowed_origins: Vec<String>,
-    /// `instructions` sent to MCP clients at initialization.
-    #[serde(default)]
-    pub instructions: Option<String>,
-    /// Serve every tool headless (no elicitation, apps or extra content).
-    #[serde(default)]
-    pub disable_enhancers: bool,
-    /// Keep enhancers but attach no `ui://` apps (for a host that renders
-    /// them badly).
-    #[serde(default)]
-    pub disable_apps: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -476,6 +464,8 @@ fn load_config_with_local(local_config_path: &std::path::Path) -> Result<AppConf
 const LIST_ENV_KEYS: &[&str] = &[
     "mcp.allowed_hosts",
     "mcp.allowed_origins",
+    "oauth.authorization_servers",
+    "oauth.scopes_supported",
     "server.cors_allow_origins",
 ];
 
