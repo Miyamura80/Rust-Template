@@ -327,3 +327,30 @@ fn mcp_request_state_key_from_env() {
         .iter()
         .any(|w| w.contains("request_state_key")));
 }
+
+#[test]
+#[serial]
+fn validate_local_override_reports_keys_no_setting_reads() {
+    let dir = tempfile_dir();
+    let candidate = dir.join("candidate.yaml");
+    std::fs::write(
+        &candidate,
+        "sever:\n  port: 9\nserver:\n  prot: 1\nfeatures:\n  new_ui: true\n",
+    )
+    .unwrap();
+    let ignored = validate_local_override(&candidate).unwrap();
+    assert!(ignored.iter().any(|p| p == "sever"), "{ignored:?}");
+    assert!(ignored.iter().any(|p| p == "server.prot"), "{ignored:?}");
+    // `features` is a map: any name is a valid key.
+    assert!(
+        !ignored.iter().any(|p| p.starts_with("features")),
+        "{ignored:?}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn tempfile_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("app-config-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}

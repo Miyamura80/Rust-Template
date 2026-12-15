@@ -3,12 +3,14 @@
 //! Policy (MCP-Template's `execute_idempotent`): the key is required (422 when
 //! missing or too long); a completed retry with the same payload replays the
 //! cached body (`idempotent-replayed: true`); the same key with another
-//! payload is 422; a request still in flight is 409. A client error releases
-//! the claim so the same key can be retried; an ambiguous failure keeps it.
+//! payload is 422; a request still in flight is 409. Input the command
+//! rejects before running (`Command::validate`) never claims the key, so a
+//! corrected request can reuse it; a failure while running is stored and
+//! replayed like a success, so the command never runs twice for one key.
 //! The CLI and MCP transports are unaffected. Persistence lives in
 //! `engine::idempotency`.
 
-use super::problem::{ok_json, ApiError};
+use super::problem::{insert_run_id, ok_json, problem_json, ApiError};
 use super::AppState;
 use axum::{
     http::{HeaderMap, HeaderValue, StatusCode},
@@ -55,6 +57,11 @@ pub(super) async fn run_idempotent(
         .map_err(|e| fail(e.into()))?;
     let key = validate_key(headers.get("idempotency-key").and_then(|v| v.to_str().ok()))
         .map_err(unprocessable)?;
+    // Input the command would refuse is rejected before the key is claimed,
+    // so fixing the body and retrying with the same key works.
+    st.registry
+        .check_input(Surface::Api, name, &args)
+        .map_err(|e| fail(e.into()))?;
     let store = IdempotencyStore::new(cx.db().map_err(|e| fail(e.into()))?);
     let user = cx.subject();
     let hash = request_hash(&args);
@@ -67,7 +74,13 @@ pub(super) async fn run_idempotent(
         Claim::Acquired => {}
         Claim::Replay { status, body } => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-            let mut resp = ok_json(status, body, run_id);
+            let mut resp = if status.is_success() {
+                ok_json(status, body, run_id)
+            } else {
+                let mut r = problem_json(status, body);
+                insert_run_id(r.headers_mut(), run_id);
+                r
+            };
             resp.headers_mut()
                 .insert("idempotent-replayed", HeaderValue::from_static("true"));
             return Ok(resp);
@@ -101,12 +114,17 @@ pub(super) async fn run_idempotent(
             Ok(ok_json(StatusCode::OK, value, run_id))
         }
         Err(e) => {
-            if e.is_client_error() {
-                if let Err(re) = store.release(user, name, &key).await {
-                    tracing::error!(error = %re, "idempotency: releasing the claim failed");
-                }
+            // The command ran and may have had a side effect before it
+            // failed, so the failure is the key's outcome: a retry with the
+            // same key replays it and never runs the command again.
+            let err = fail(e.into());
+            if let Err(se) = store
+                .complete(user, name, &key, err.status().as_u16(), &err.body())
+                .await
+            {
+                tracing::error!(error = %se, "idempotency: caching the error failed");
             }
-            Err(fail(e.into()))
+            Err(err)
         }
     }
 }

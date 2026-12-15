@@ -22,7 +22,7 @@ pub(crate) fn incoming_run_id(headers: &HeaderMap) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn insert_run_id(headers: &mut HeaderMap, run_id: &str) {
+pub(crate) fn insert_run_id(headers: &mut HeaderMap, run_id: &str) {
     if let Ok(v) = HeaderValue::from_str(run_id) {
         headers.insert("x-run-id", v);
     }
@@ -99,8 +99,13 @@ impl From<CommandError> for ApiError {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+impl ApiError {
+    pub(crate) fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// The JSON body this error is sent with.
+    pub(crate) fn body(&self) -> Value {
         let code = self.err.error_code();
         let message = match self.code {
             // The variant's prefix ("conflict: ") would contradict the code.
@@ -111,13 +116,14 @@ impl IntoResponse for ApiError {
                 .map_or_else(|| self.err.to_string(), |(_, rest)| rest.to_owned()),
             None => self.err.to_string(),
         };
-        let body =
-            json!({ "error": { "code": self.code.unwrap_or(code.as_str()), "message": message } });
-        let mut resp = (self.status, Json(body)).into_response();
-        resp.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/problem+json"),
-        );
+        json!({ "error": { "code": self.code.unwrap_or(code.as_str()), "message": message } })
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let code = self.err.error_code();
+        let mut resp = problem_json(self.status, self.body());
         if let Some(id) = &self.run_id {
             insert_run_id(resp.headers_mut(), id);
         }
@@ -130,6 +136,16 @@ impl IntoResponse for ApiError {
         }
         resp
     }
+}
+
+/// An error body as `application/problem+json`.
+pub(crate) fn problem_json(status: StatusCode, body: Value) -> Response {
+    let mut resp = (status, Json(body)).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/problem+json"),
+    );
+    resp
 }
 
 /// A command's bare output, with `x-run-id`.

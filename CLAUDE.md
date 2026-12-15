@@ -51,9 +51,12 @@ Layering (top calls down, never the reverse; `make import_lint` enforces engine 
 3. Add it to `GROUPS` in `crates/mcp/tests/tool_docs.rs`, run `make gen_tool_docs`.
 4. Errors: return `CommandError`; its text reaches users and models, so never put
    upstream error text in it (use `CommandError::internal`, which logs it).
+   Input checks that need no I/O go in `validate()`, not `run()`: only a
+   `validate` error leaves the request's `Idempotency-Key` reusable.
 
 Mutating commands get REST `Idempotency-Key` enforcement (required; same key +
-same body replays, different body -> 422; `crates/cli/src/http/idempotency.rs:33`).
+same body replays, different body -> 422; a failure in `run` is stored and replayed
+too; `crates/cli/src/http/idempotency.rs:35`).
 Auth (`crates/cli/src/http/auth.rs:57`) is on unless `dev_env: dev` (`auth.enabled` overrides): `sk_` keys,
 SHA-256 stored, scopes `services:read` (non-mutating) / `services:execute`.
 `/mcp` can also take OAuth 2.1 bearer JWTs from an external authorization server

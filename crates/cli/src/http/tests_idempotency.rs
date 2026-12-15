@@ -99,20 +99,58 @@ async fn same_key_different_payload_is_422() {
 }
 
 #[tokio::test]
-async fn client_error_releases_the_claim() {
+async fn rejected_input_does_not_claim_the_key() {
     let app = app_with_db().await;
+    // `validate` refuses an empty body before the command runs ...
     let bad = app
         .clone()
         .oneshot(create(Some("k"), json!({"body": ""})))
         .await
         .unwrap();
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
-    // The key is free again, even with a different (corrected) payload.
+    // ... and so does deserialization (missing field).
+    let bad = app
+        .clone()
+        .oneshot(create(Some("k"), json!({})))
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    // The key was never claimed, so a corrected payload can use it.
     let ok = app
         .oneshot(create(Some("k"), json!({"body": "fixed"})))
         .await
         .unwrap();
     assert_eq!(ok.status(), StatusCode::OK);
+}
+
+fn delete(key: &str, id: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/api/v1/commands/note_delete")
+        .header("content-type", "application/json")
+        .header("idempotency-key", key)
+        .body(Body::from(json!({ "id": id }).to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_failure_while_running_is_stored_and_replayed() {
+    // A failure from `run` may follow a side effect, so the key keeps it:
+    // a retry replays the error instead of running the command again.
+    let app = app_with_db().await;
+    let first = app.clone().oneshot(delete("d", "missing")).await.unwrap();
+    assert_eq!(first.status(), StatusCode::NOT_FOUND);
+    let first_body = json_of(first).await;
+
+    let again = app.oneshot(delete("d", "missing")).await.unwrap();
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        again.headers()["idempotent-replayed"],
+        "true",
+        "the stored failure is replayed"
+    );
+    assert_eq!(again.headers()["content-type"], "application/problem+json");
+    assert_eq!(json_of(again).await, first_body);
 }
 
 #[tokio::test]

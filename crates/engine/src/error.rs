@@ -90,8 +90,10 @@ impl CommandError {
         }
     }
 
-    /// True when the failure happened before any side effect, so the
-    /// idempotency layer may release its claim and let the caller retry.
+    /// True when the error blames the request (bad input, unknown target,
+    /// missing auth) rather than the server, so re-running the same request
+    /// would fail the same way. Says nothing about side effects: use
+    /// `Command::validate` to reject input before anything happens.
     pub fn is_client_error(&self) -> bool {
         matches!(
             self,

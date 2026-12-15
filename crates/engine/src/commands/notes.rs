@@ -57,13 +57,17 @@ impl Command for NoteCreate {
     fn risk(&self) -> Risk {
         Risk::Write
     }
-    async fn run(&self, input: NoteCreateInput, cx: &Ctx<'_>) -> Result<Note, CommandError> {
-        let body = input.body.trim().to_string();
+    fn validate(&self, input: &NoteCreateInput) -> Result<(), CommandError> {
+        let body = input.body.trim();
         if body.is_empty() || body.chars().count() > MAX_BODY {
             return Err(CommandError::InvalidInput(format!(
                 "body must be 1 to {MAX_BODY} characters"
             )));
         }
+        Ok(())
+    }
+    async fn run(&self, input: NoteCreateInput, cx: &Ctx<'_>) -> Result<Note, CommandError> {
+        let body = input.body.trim().to_string();
         let db = cx.db()?;
         let note = Note {
             id: uuid::Uuid::new_v4().to_string(),
@@ -261,8 +265,7 @@ mod tests {
         let caps = AppContext::default();
         let cx = Ctx::new(&caps);
         let err = NoteCreate
-            .run(NoteCreateInput { body: "".into() }, &cx)
-            .await
+            .validate(&NoteCreateInput { body: "".into() })
             .unwrap_err();
         assert!(matches!(err, CommandError::InvalidInput(_)));
         let err = NoteCreate

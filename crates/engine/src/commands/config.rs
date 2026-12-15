@@ -7,6 +7,7 @@
 //! reloads. It is **CLI-only**: over HTTP or MCP it would let any caller
 //! rewrite server settings (auth, CORS, database URL).
 
+use super::config_file::{lock_override, same_setting, write_private, OwnerNotKept, LOCK_WAIT};
 use crate::commands::{Command, CommandError, Expose, Risk};
 use crate::context::Ctx;
 use crate::register_command;
@@ -183,24 +184,26 @@ impl Command for ConfigSet {
     fn risk(&self) -> Risk {
         Risk::Write
     }
+    fn validate(&self, input: &ConfigSetInput) -> Result<(), CommandError> {
+        if input.key.split('.').any(str::is_empty) {
+            return Err(CommandError::InvalidInput(format!(
+                "key {:?} has an empty segment; use dot-separated names like server.port",
+                input.key
+            )));
+        }
+        Ok(())
+    }
     async fn run(
         &self,
         input: ConfigSetInput,
         _: &Ctx<'_>,
     ) -> Result<ConfigSetOutput, CommandError> {
         let parts: Vec<&str> = input.key.split('.').collect();
-        if parts.iter().any(|p| p.is_empty()) {
-            return Err(CommandError::InvalidInput(format!(
-                "key {:?} has an empty segment; use dot-separated names like server.port",
-                input.key
-            )));
-        }
-        // One writer at a time in this process, so two sets cannot both read
-        // the same base file and drop each other's key.
-        let _guard = CONFIG_SET_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = app_config::local_override_path();
+        // One writer at a time, across processes too (two `appctl call`s), so
+        // two sets cannot both read the same base file and drop each other's
+        // key. Held until the guard drops at the end of this call.
+        let _guard = lock_override(&path, LOCK_WAIT)?;
         let current = match std::fs::read_to_string(&path) {
             Ok(text) => Some(text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -231,14 +234,25 @@ impl Command for ConfigSet {
                 None => CommandError::internal("writing the candidate override file", e),
             }
         })?;
-        if let Err(e) = app_config::validate_local_override(&candidate) {
+        let ignored = match app_config::validate_local_override(&candidate) {
+            Ok(ignored) => ignored,
+            Err(e) => {
+                let _ = std::fs::remove_file(&candidate);
+                // The value may be a credential and the parse error can quote
+                // it, so neither reaches the caller; the log keeps the detail.
+                tracing::warn!(key = %input.key, error = %e, "config_set rejected a value");
+                return Err(CommandError::InvalidInput(format!(
+                    "{} was rejected and not saved: the value does not fit that setting's \
+                     type (see the server log for details)",
+                    input.key
+                )));
+            }
+        };
+        if ignored.iter().any(|p| same_setting(p, &input.key)) {
             let _ = std::fs::remove_file(&candidate);
-            // The value may be a credential and the parse error can quote it,
-            // so neither reaches the caller; the log keeps the detail.
-            tracing::warn!(key = %input.key, error = %e, "config_set rejected a value");
             return Err(CommandError::InvalidInput(format!(
-                "{} was rejected and not saved: the value does not fit that setting's type \
-                 (see the server log for details)",
+                "{} is not a setting and was not saved; check the spelling \
+                 (config_show lists the settings; any features.<name> is allowed)",
                 input.key
             )));
         }
@@ -255,69 +269,6 @@ impl Command for ConfigSet {
         })
     }
 }
-
-/// Write `bytes` to `candidate` with the live file's permissions, or
-/// owner-only (0600) when there is no live file yet: the override can hold
-/// secrets, and the rename must never widen who can read them.
-/// `write_private` could not give the candidate the live file's owner.
-#[derive(Debug, thiserror::Error)]
-#[error("the override file is owned by {uid}:{gid}; run config_set as that user")]
-struct OwnerNotKept {
-    uid: u32,
-    gid: u32,
-}
-
-fn write_private(
-    candidate: &std::path::Path,
-    live: &std::path::Path,
-    bytes: &[u8],
-) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    // create_new is O_CREAT|O_EXCL: it never follows a symlink planted at the
-    // candidate path. A leftover candidate (crash) is unlinked, not opened.
-    opts.write(true).create_new(true);
-    if std::fs::symlink_metadata(candidate).is_ok() {
-        std::fs::remove_file(candidate)?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-        let existing = std::fs::metadata(live).ok();
-        let mode = existing
-            .as_ref()
-            .map(|m| m.permissions().mode() & 0o777)
-            .unwrap_or(0o600);
-        opts.mode(mode);
-        let mut f = opts.open(candidate)?;
-        // The rename replaces the file, so keep its owner and group too: an
-        // operator editing as root must not leave the service unable to read
-        // its own override. If that is not possible, fail before replacing it.
-        if let Some(m) = existing {
-            let mine = f.metadata()?;
-            if (mine.uid(), mine.gid()) != (m.uid(), m.gid()) {
-                if let Err(e) = std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid())) {
-                    let _ = std::fs::remove_file(candidate);
-                    tracing::warn!(error = %e, "config_set could not keep the override's owner");
-                    return Err(std::io::Error::other(OwnerNotKept {
-                        uid: m.uid(),
-                        gid: m.gid(),
-                    }));
-                }
-            }
-        }
-        // `mode` is filtered by the umask; set it explicitly as well.
-        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        f.write_all(bytes)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = live;
-        opts.open(candidate)?.write_all(bytes)
-    }
-}
-
-static CONFIG_SET_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 register_command!(ConfigSet);
 
@@ -375,67 +326,5 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, CommandError::NotFound(_)));
-    }
-}
-
-#[cfg(all(test, unix))]
-mod perm_tests {
-    use super::write_private;
-    use std::os::unix::fs::PermissionsExt;
-
-    fn mode(p: &std::path::Path) -> u32 {
-        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
-    }
-
-    #[test]
-    fn new_override_is_owner_only_and_existing_mode_is_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let live = dir.path().join(".global_config.yaml");
-        let cand = dir.path().join("cand.yaml");
-        write_private(&cand, &live, b"a: 1\n").unwrap();
-        assert_eq!(mode(&cand), 0o600);
-
-        std::fs::write(&live, "a: 1\n").unwrap();
-        std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o640)).unwrap();
-        let cand2 = dir.path().join("cand2.yaml");
-        write_private(&cand2, &live, b"a: 2\n").unwrap();
-        assert_eq!(mode(&cand2), 0o640);
-    }
-
-    #[test]
-    fn a_symlink_at_the_candidate_path_is_replaced_not_followed() {
-        let dir = tempfile::tempdir().unwrap();
-        let live = dir.path().join(".global_config.yaml");
-        let victim = dir.path().join("victim");
-        std::fs::write(&victim, "untouched").unwrap();
-        let cand = dir.path().join("cand.yaml");
-        std::os::unix::fs::symlink(&victim, &cand).unwrap();
-        write_private(&cand, &live, b"a: 1\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
-        assert!(!std::fs::symlink_metadata(&cand)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-    }
-
-    #[test]
-    fn replacement_keeps_the_live_files_owner() {
-        use std::os::unix::fs::MetadataExt;
-        let dir = tempfile::tempdir().unwrap();
-        let live = dir.path().join(".global_config.yaml");
-        std::fs::write(&live, "a: 1\n").unwrap();
-        let me = std::fs::metadata(&live).unwrap();
-        // Only root can hand a file to another user; elsewhere this checks
-        // that an unchanged owner is left alone.
-        let (uid, gid) = if me.uid() == 0 {
-            (65534, 65534)
-        } else {
-            (me.uid(), me.gid())
-        };
-        std::os::unix::fs::chown(&live, Some(uid), Some(gid)).unwrap();
-        let cand = dir.path().join("cand.yaml");
-        write_private(&cand, &live, b"a: 2\n").unwrap();
-        let got = std::fs::metadata(&cand).unwrap();
-        assert_eq!((got.uid(), got.gid()), (uid, gid));
     }
 }

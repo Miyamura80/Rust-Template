@@ -4,6 +4,7 @@
 //! body the HTTP API returns), so it pipes into `jq`. Errors go to stderr as
 //! `error [CODE]: message` with a non-zero exit code.
 
+#[cfg(feature = "cli")]
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Table};
 use engine::{AppContext, CommandError, CommandRegistry, Ctx, ErrorCode, Surface};
 use serde_json::Value;
@@ -47,6 +48,7 @@ fn fail(code: ErrorCode, message: impl std::fmt::Display) -> ! {
 }
 
 /// `appctl list`: every CLI-exposed command with its risk and description.
+#[cfg(feature = "cli")]
 pub(crate) fn cmd_list(registry: &CommandRegistry, json: bool) {
     let schemas: Vec<_> = registry.visible(Surface::Cli).collect();
     if json {
