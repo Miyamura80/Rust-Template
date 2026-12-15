@@ -61,7 +61,15 @@ fn check_config() -> Check {
                 c.dev_env
             ),
         ),
-        Err(e) => Check::new("config", CheckStatus::Fail, format!("failed to load: {e}")),
+        Err(e) => {
+            // The loader error can carry paths and parser detail; keep it in the log.
+            tracing::warn!(error = %e, "doctor: config failed to load");
+            Check::new(
+                "config",
+                CheckStatus::Fail,
+                "failed to load; see the server log for details",
+            )
+        }
     }
 }
 

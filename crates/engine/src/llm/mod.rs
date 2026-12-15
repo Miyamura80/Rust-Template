@@ -4,7 +4,7 @@
 //! The Rust counterpart of MCP-Template's `DSPYInference` + LiteLLM wrapper:
 //! - models are `provider/model` strings (`gemini/gemini-3-flash-preview`,
 //!   `anthropic/claude-opus-5-5`, `openai/...`, `groq/...`, `perplexity/...`);
-//! - transient failures (429, 5xx, network, timeout) are retried with
+//! - transient failures (408, 429, 5xx, network, timeout) are retried with
 //!   exponential backoff (`llm_config.retry`);
 //! - when the primary model still fails, `default_llm.fallback_model` is tried
 //!   (`features.enable_llm_fallback`).
@@ -88,7 +88,7 @@ impl LlmError {
     pub fn is_transient(&self) -> bool {
         match self {
             LlmError::Network(_) | LlmError::Timeout => true,
-            LlmError::Http { status, .. } => *status == 429 || *status >= 500,
+            LlmError::Http { status, .. } => *status == 408 || *status == 429 || *status >= 500,
             _ => false,
         }
     }
@@ -111,7 +111,9 @@ impl From<LlmError> for crate::CommandError {
         match e {
             // These texts are ours: a config key, the caller's model string.
             LlmError::MissingKey { .. } => E::DependencyMissing(e.to_string()),
-            LlmError::UnknownModel(_) => E::InvalidInput(e.to_string()),
+            // Caller-supplied models are checked in `ask`; reaching here means
+            // the configured default or fallback is wrong.
+            LlmError::UnknownModel(_) => E::DependencyMissing(e.to_string()),
             // The refusal category comes from the provider: log it, don't echo it.
             LlmError::Refusal(_) => {
                 tracing::info!(error = %e, "llm refused");

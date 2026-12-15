@@ -241,3 +241,14 @@ fn list_env_values_split_on_commas() {
     );
     assert!(super::split_list("").is_empty());
 }
+
+#[test]
+fn database_debug_redacts_the_url() {
+    let db = crate::DatabaseConfig {
+        url: Some("postgres://app:hunter2@db/app".into()),
+        max_connections: 5,
+    };
+    let shown = format!("{db:?}");
+    assert!(!shown.contains("hunter2"), "{shown}");
+    assert!(shown.contains("<redacted>"), "{shown}");
+}

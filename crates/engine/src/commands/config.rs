@@ -195,6 +195,11 @@ impl Command for ConfigSet {
                 input.key
             )));
         }
+        // One writer at a time: a rejected value restores the file it read, so
+        // an interleaved set could otherwise be rolled back with it.
+        let _guard = CONFIG_SET_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = app_config::local_override_path();
         let previous = match std::fs::read_to_string(&path) {
             Ok(text) => Some(text),
@@ -242,6 +247,8 @@ impl Command for ConfigSet {
         })
     }
 }
+
+static CONFIG_SET_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 register_command!(ConfigSet);
 

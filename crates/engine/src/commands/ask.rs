@@ -4,7 +4,7 @@
 
 use crate::commands::{Command, CommandError};
 use crate::context::Ctx;
-use crate::llm::LlmRequest;
+use crate::llm::{LlmRequest, Provider};
 use crate::register_command;
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -68,6 +68,18 @@ impl Command for Ask {
                 "max_tokens must be at least 1".into(),
             ));
         }
+        // A bad caller-supplied model is the caller's mistake; a bad
+        // configured model surfaces later as a dependency problem.
+        if let Some(model) = &input.model {
+            Provider::parse(model).map_err(|e| CommandError::InvalidInput(e.to_string()))?;
+        }
+        if let Some(system) = &input.system {
+            if system.chars().count() > MAX_PROMPT_CHARS {
+                return Err(CommandError::InvalidInput(format!(
+                    "system is longer than {MAX_PROMPT_CHARS} characters"
+                )));
+            }
+        }
         let request = LlmRequest {
             prompt: prompt.to_string(),
             system: input.system.filter(|s| !s.trim().is_empty()),
@@ -125,6 +137,8 @@ mod tests {
         for bad in [
             json!({"prompt": "  "}),
             json!({"prompt": "x", "max_tokens": 0}),
+            json!({"prompt": "x", "model": "nope/model"}),
+            json!({"prompt": "x", "system": "s".repeat(MAX_PROMPT_CHARS + 1)}),
         ] {
             let e = reg.call(Surface::Cli, "ask", bad, &cx).await.unwrap_err();
             assert!(matches!(e, CommandError::InvalidInput(_)), "{e}");

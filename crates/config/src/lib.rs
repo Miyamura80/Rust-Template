@@ -166,7 +166,7 @@ impl AppConfig {
 }
 
 /// Database settings. SQLite or Postgres, picked by the URL scheme.
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct DatabaseConfig {
     /// `sqlite://data/app.db?mode=rwc`, `sqlite::memory:` or
     /// `postgres://user:pass@host/db`. Empty disables the database. Never
@@ -180,6 +180,16 @@ pub struct DatabaseConfig {
 
 fn default_max_connections() -> u32 {
     5
+}
+
+// Hand-written so a Postgres password in `url` never reaches debug output.
+impl std::fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatabaseConfig")
+            .field("url", &self.url.as_ref().map(|_| "<redacted>"))
+            .field("max_connections", &self.max_connections)
+            .finish()
+    }
 }
 
 impl Default for DatabaseConfig {
