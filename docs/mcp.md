@@ -103,8 +103,9 @@ pattern (SEP-2322) instead, which needs no back-channel, so it works on `/mcp`:
   process uses a random key, so a pending question does not survive a restart
   and cannot be answered on another replica. A shared key needs a database:
   without one the single-use record is per process, so the server logs an
-  error and falls back to a per-process key. `appctl` does not configure it
-  yet. A `requestState` sent with an older protocol version is rejected.
+  error and falls back to a per-process key. `appctl` reads it from
+  `mcp.request_state_key` (`APP__MCP__REQUEST_STATE_KEY`, same value on every
+  replica) and the answer window from `mcp.request_state_ttl_secs`. A `requestState` sent with an older protocol version is rejected.
 
 For a host that misbehaves, `mcp.disable_enhancers` serves every tool headless
 and `mcp.disable_apps` keeps enhancers but attaches no apps (env:
@@ -116,8 +117,5 @@ build_apps` rebuilds and `make test_apps` runs their tests.
 
 ## Not implemented yet
 
-- `mcp.request_state_key` in app-config, so replicas can share the
-  `requestState` key.
 - Sampling and `roots/list` in rounds; only form elicitation is wired.
-- OAuth resource-server metadata; the template uses API keys.
 - `server.json` registry metadata, since nothing is published.
