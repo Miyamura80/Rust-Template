@@ -81,6 +81,10 @@ impl IntoResponse for ApiError {
         let code = self.err.error_code();
         let body = json!({ "error": { "code": code.as_str(), "message": self.err.to_string() } });
         let mut resp = (self.status, Json(body)).into_response();
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/problem+json"),
+        );
         if let Some(id) = &self.run_id {
             insert_run_id(resp.headers_mut(), id);
         }

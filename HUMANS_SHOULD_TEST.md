@@ -25,14 +25,16 @@ be fully exercised in CI.
 
 ## MCP in real hosts
 
-- [ ] **Streamable HTTP** - Run `appctl serve`, create a key with
+- [ ] **Streamable HTTP** - Run `APP__DEV_ENV=prod appctl serve` (dev mode turns
+  auth off), create a key with
   `appctl call api_key_create --args '{"user_id":"me"}'`, and connect a real
   MCP host to `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer sk_...`.
   Confirm tools list and `note_create` / `note_list` work.
 - [ ] **Notes app renders** - In a host that supports MCP Apps, call
   `note_list` and confirm the `ui://appctl/notes` iframe renders the notes.
 - [ ] **Delete confirmation** - Over stdio, in a host that supports
-  elicitation, call `note_delete` and confirm the host asks before deleting;
+  elicitation, create a note with `note_create`, call `note_delete` with its
+  `id` and confirm the host asks before deleting;
   declining leaves the note in place.
 - [ ] **`ask` with a real key** - Set `APP__GEMINI_API_KEY` (or the provider of
   `default_llm.default_model`) and run `appctl call ask --args '{"prompt":"hi"}'`.

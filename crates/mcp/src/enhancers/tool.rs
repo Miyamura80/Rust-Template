@@ -82,6 +82,10 @@ impl EnhancedTool {
     /// Run the pure command with [`input`](Self::input). The result is kept
     /// so the crash fallback can answer with it instead of running it twice.
     pub async fn call(&mut self) -> Result<Value, CommandError> {
+        // A second call returns the first success: never run a command twice.
+        if let CallState::Done(v) = &self.state {
+            return Ok(v.clone());
+        }
         let cx = Ctx::new(&self.caps)
             .with_request_id(self.request_id.clone())
             .with_identity(self.identity.clone());
@@ -150,8 +154,12 @@ impl EnhancedTool {
     }
 
     /// Attach a `ui://` app to this result (`_meta.ui.resourceUri`).
+    /// Ignored when apps are disabled, so `mcp.disable_apps` holds even for an
+    /// enhancer that skips [`Self::can_show_app`].
     pub fn send_app(&mut self, uri: &str) {
-        self.app_uri = Some(uri.to_string());
+        if self.apps_enabled {
+            self.app_uri = Some(uri.to_string());
+        }
     }
 
     /// Add a text block after the structured output's own text block.

@@ -21,8 +21,9 @@ Use this skill whenever you modify Rust backend logic: commands, capabilities
 
 `make new name=<cmd>` writes `crates/engine/src/commands/<cmd>.rs` from
 `templates/command.rs.tpl` and adds the `mod` line. The command self-registers
-(`register_command!`) as `appctl call <cmd>`, `POST /api/v1/commands/<cmd>`
-and an MCP tool.
+(`register_command!`); by default it is `appctl call <cmd>`,
+`POST /api/v1/commands/<cmd>` and an MCP tool, and `expose()` can remove it
+from REST or MCP.
 
 ```rust
 #[async_trait]
@@ -47,8 +48,9 @@ register_command!(NoteCreate);
 
 The registry rejects bad names and empty descriptions at startup. Then:
 
-1. Add the tool to `GROUPS` in `crates/mcp/tests/tool_docs.rs`, run
-   `make gen_tool_docs` (the drift test fails otherwise).
+1. If the command is visible on MCP, add it to `GROUPS` in
+   `crates/mcp/tests/tool_docs.rs` and run `make gen_tool_docs` (the drift test
+   fails otherwise). CLI-only commands stay out of `GROUPS`.
 2. Validate input in `run` and return `CommandError::InvalidInput` before any
    side effect (the idempotency claim is released on client errors).
 
@@ -66,7 +68,7 @@ Conflict 409, DependencyMissing 503).
 - **Database:** `cx.db()?` gives a `Db` (sqlx `AnyPool`; SQLite or Postgres by
   `database.url`). New tables: add `crates/engine/migrations/000N_<name>.sql`,
   embedded and applied on connect. Keep SQL portable: `$1` placeholders,
-  `BIGINT` epoch-ms timestamps (`Db::now_ms()`), `TEXT` for JSON, no
+  `BIGINT` epoch-ms timestamps (`engine::db::now_ms()`), `TEXT` for JSON, no
   `RETURNING`-only dialect features. `Db::in_memory()` in tests.
 - **LLM:** `cx.llm()?.complete(LlmRequest::new(prompt).with_system(..)).await?`.
   Models are `provider/model` (`gemini/...`, `anthropic/claude-opus-5-5`,
@@ -102,7 +104,8 @@ register_enhancer!(NotesApp);
 - If `run` fails after `tool.call()` succeeded, that result is reused; a
   read-only command is re-run headless; a mutating one never runs twice.
 - Apps: `crates/mcp/apps/<name>/` (bun + Vite single-file + `@modelcontextprotocol/ext-apps`).
-  Register with `register_app!(AppResource { uri: "ui://appctl/<name>", html: include_str!(...), .. })`.
+  Register with `register_app!(AppResource { name: "<name>", uri: "ui://appctl/<name>",
+  description: "...", html: include_str!("../../apps/<name>/dist/mcp-app.html") })`.
   `make build_apps` rebuilds `dist/` (committed); `make test_apps` runs tsc + vitest.
 
 ## Testing

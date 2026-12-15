@@ -196,7 +196,11 @@ impl Command for ConfigSet {
             )));
         }
         let path = app_config::local_override_path();
-        let previous = std::fs::read_to_string(&path).ok();
+        let previous = match std::fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(CommandError::internal("reading the override file", e)),
+        };
         let mut doc: Value = match previous.as_deref() {
             Some(text) if !text.trim().is_empty() => serde_saphyr::from_str(text).map_err(|e| {
                 CommandError::internal("the local override file is not valid YAML", e)

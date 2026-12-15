@@ -89,7 +89,7 @@ cargo test --workspace
 # 2. Run the server: REST on /api/v1, MCP on /mcp (SQLite at data/app.db)
 make run
 
-# 3. Call commands headlessly
+# 3. In another terminal, call commands headlessly
 cargo run -p appctl -- list
 cargo run -p appctl -- call greet --args '{"name": "Ada"}'
 cargo run -p appctl -- call note_create --args '{"body": "hello"}'
@@ -107,7 +107,8 @@ gen_tool_docs` after adding one.
 
 A command whose `risk()` is `Write` or `Dangerous` needs an `Idempotency-Key`
 header over REST; a retry with the same key replays the first response. Outside
-`dev_env: dev`, `/api/v1/commands*` and `/mcp` require an API key:
+`dev_env: dev` (unless `auth.enabled: false`), `/api/v1/commands*` and `/mcp`
+require an API key:
 
 ```bash
 appctl call api_key_create --args '{"user_id": "me", "scopes": ["standard"]}'

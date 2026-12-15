@@ -51,7 +51,7 @@ Layering (top calls down, never the reverse; `make import_lint` enforces engine 
 
 Mutating commands get REST `Idempotency-Key` enforcement (required; same key +
 same body replays, different body -> 422; `crates/cli/src/http/idempotency.rs:31`).
-Auth (`crates/cli/src/http/auth.rs:35`) is on unless `dev_env: dev`: `sk_` keys,
+Auth (`crates/cli/src/http/auth.rs:35`) is on unless `dev_env: dev` (`auth.enabled` overrides): `sk_` keys,
 SHA-256 stored, scopes `services:read` (non-mutating) / `services:execute`.
 
 ### MCP: headless vs enhanced

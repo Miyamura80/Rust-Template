@@ -42,10 +42,11 @@ impl Command for {{STRUCT}} {
     }
 
     // Uncomment if this command has side effects (create, charge, send): the
-    // HTTP API then requires an `Idempotency-Key` and replays retries. Override
-    // `risk()` to `Risk::Dangerous` for actions that are hard to undo.
-    // fn mutating(&self) -> bool {
-    //     true
+    // HTTP API then requires an `Idempotency-Key` and replays retries. Use
+    // `Risk::Dangerous` for actions that are hard to undo. Needs
+    // `use engine::Risk;` (or `crate::commands::Risk` inside the engine).
+    // fn risk(&self) -> Risk {
+    //     Risk::Write
     // }
 
     async fn run(
@@ -53,7 +54,7 @@ impl Command for {{STRUCT}} {
         input: {{STRUCT}}Input,
         _cx: &Ctx<'_>,
     ) -> Result<{{STRUCT}}Output, CommandError> {
-        // TODO: implement. `_cx` carries the request id, deadline and caller
+        // TODO: implement. `_cx` carries the request id and caller
         // identity; `_cx.caps()` exposes the shared capabilities.
         Ok({{STRUCT}}Output {
             echoed: input.message,

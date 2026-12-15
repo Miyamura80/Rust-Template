@@ -178,10 +178,16 @@ impl Command for ApiKeyRevoke {
         i: ApiKeyRevokeInput,
         cx: &Ctx<'_>,
     ) -> Result<ApiKeyRevokeOutput, CommandError> {
-        let revoked = ApiKeyStore::new(cx.db()?)
-            .revoke(i.key.trim())
-            .await
-            .map_err(db_err)?;
+        let store = ApiKeyStore::new(cx.db()?);
+        let matches = store.matching(i.key.trim()).await.map_err(db_err)?;
+        if matches.len() > 1 {
+            return Err(CommandError::InvalidInput(format!(
+                "{:?} matches {} active keys; pass the full key id from api_key_list",
+                i.key,
+                matches.len()
+            )));
+        }
+        let revoked = store.revoke(i.key.trim()).await.map_err(db_err)?;
         if revoked == 0 {
             return Err(CommandError::NotFound(format!(
                 "no active key {:?}; run api_key_list",

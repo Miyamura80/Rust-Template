@@ -208,29 +208,52 @@ impl<'a> ApiKeyStore<'a> {
             .bind(&id)
             .execute(self.db.pool())
             .await?;
-        let scopes = scopes
-            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-            .unwrap_or_else(|| vec!["*".into()]);
+        // NULL means unrestricted; a stored value that does not decode is
+        // corrupt, and a corrupt key must fail closed, not become `*`.
+        let scopes = match scopes {
+            None => vec!["*".into()],
+            Some(s) => match serde_json::from_str::<Vec<String>>(&s) {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::error!(key_id = %id, error = %e, "api key has unreadable scopes; rejecting");
+                    return Ok(None);
+                }
+            },
+        };
         Ok(Some(Identity {
             subject: user_id,
             scopes,
         }))
     }
 
-    /// Active (non-revoked) keys, newest first; all users when `user_id` is None.
+    /// Active (non-revoked, unexpired) keys, newest first; all users when `user_id` is None.
     pub async fn list(&self, user_id: Option<&str>) -> Result<Vec<ApiKeyInfo>, sqlx::Error> {
         let rows: Vec<KeyRow> = sqlx::query_as(
             "SELECT id, user_id, key_prefix, name, scopes, expires_at, last_used_at, created_at \
              FROM api_keys WHERE revoked = 0 AND ($1 IS NULL OR user_id = $1) \
+             AND (expires_at IS NULL OR expires_at > $2) \
              ORDER BY created_at DESC, id DESC",
         )
         .bind(user_id)
+        .bind(now_ms())
         .fetch_all(self.db.pool())
         .await?;
         Ok(rows.into_iter().map(info_of).collect())
     }
 
+    /// Ids of active keys whose id or display prefix is `id_or_prefix`.
+    pub async fn matching(&self, id_or_prefix: &str) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT id FROM api_keys WHERE (id = $1 OR key_prefix = $1) AND revoked = 0",
+        )
+        .bind(id_or_prefix)
+        .fetch_all(self.db.pool())
+        .await
+    }
+
     /// Revoke by id or display prefix; returns how many keys were revoked.
+    /// Callers that take a prefix should check [`Self::matching`] first: a
+    /// prefix is short enough to be shared.
     pub async fn revoke(&self, id_or_prefix: &str) -> Result<u64, sqlx::Error> {
         sqlx::query(
             "UPDATE api_keys SET revoked = 1 WHERE (id = $1 OR key_prefix = $1) AND revoked = 0",
@@ -346,6 +369,30 @@ mod tests {
             .unwrap();
         sqlx::query("UPDATE api_keys SET expires_at = $1 WHERE id = $2")
             .bind(now_ms() - 1)
+            .bind(&info.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(store.validate(&raw).await.unwrap().is_none());
+        // Expired keys are not listed as active either.
+        assert_eq!(store.list(Some("u")).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unreadable_scopes_fail_closed() {
+        let db = Db::in_memory().await.unwrap();
+        let store = ApiKeyStore::new(&db);
+        let (raw, info) = store
+            .create(NewKey {
+                user_id: "u",
+                name: "n",
+                scopes: Some(vec![SERVICES_READ.into()]),
+                expires_in_days: None,
+            })
+            .await
+            .unwrap();
+        sqlx::query("UPDATE api_keys SET scopes = $1 WHERE id = $2")
+            .bind("not json")
             .bind(&info.id)
             .execute(db.pool())
             .await

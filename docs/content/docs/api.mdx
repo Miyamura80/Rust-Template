@@ -18,7 +18,8 @@ MCP at `/mcp`. Commands are derived from the engine registry, so the
 
 ## Authentication
 
-Auth is on unless `dev_env` is `dev`. Create a key with the CLI (it is CLI-only):
+Auth is on by default unless `dev_env` is `dev`; `auth.enabled` overrides that
+default either way, so a deployment can also turn it off explicitly. Create a key with the CLI (it is CLI-only):
 
 ```bash
 appctl call api_key_create --args '{"user_id":"alice","scopes":["standard"]}'
@@ -59,7 +60,7 @@ Errors use one body shape and a status derived from the error code:
 
 | Code | Status |
 |------|--------|
-| `INVALID_INPUT` | 400 |
+| `INVALID_INPUT` | 400 (422 for `Idempotency-Key` problems, see above) |
 | `UNAUTHORIZED` | 401 |
 | `PERMISSION_DENIED` | 403 |
 | `NOT_FOUND` | 404 |
@@ -69,5 +70,6 @@ Errors use one body shape and a status derived from the error code:
 | `TIMEOUT` | 504 |
 | `INTERNAL_ERROR` | 500 |
 
-Every response carries `x-run-id`; send your own `x-run-id` or `x-request-id`
-to correlate logs.
+Command responses (results and command errors) carry `x-run-id`; send your own
+`x-run-id` or `x-request-id` to correlate logs. Health, config and auth-failure
+responses do not.

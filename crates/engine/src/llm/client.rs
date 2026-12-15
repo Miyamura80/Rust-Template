@@ -137,7 +137,10 @@ impl LlmClient {
             key,
             model_id: id,
         };
-        let max_tokens = req.max_tokens.unwrap_or(self.default_max_tokens);
+        let max_tokens = req
+            .max_tokens
+            .unwrap_or(self.default_max_tokens)
+            .clamp(1, MAX_TOKENS_CAP);
         let mut attempt = 1;
         loop {
             match send(&self.http, &target, req, max_tokens).await {

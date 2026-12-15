@@ -45,4 +45,4 @@ POST /api/v1/commands/{name}     body = Input, resp = Output    (auth)
 *    /mcp                        MCP streamable HTTP            (auth)
 ```
 
-See `docs/content/docs/api.mdx` for auth, idempotency and the error body.
+See [`docs/content/docs/api.mdx`](../../docs/content/docs/api.mdx) for auth, idempotency and the error body.

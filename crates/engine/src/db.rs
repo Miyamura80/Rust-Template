@@ -37,7 +37,11 @@ impl Db {
     /// Connect to `url`, create a missing SQLite file, and run migrations.
     pub async fn connect(url: &str, max_connections: u32) -> Result<Self, DbError> {
         sqlx::any::install_default_drivers();
-        let memory = url.contains(":memory:");
+        // Only the SQLite in-memory URL form, not any URL containing the text.
+        let memory = url
+            .strip_prefix("sqlite:")
+            .map(|r| r.trim_start_matches("//"))
+            .is_some_and(|r| r == ":memory:" || r.starts_with(":memory:?"));
         if let Some(rest) = url.strip_prefix("sqlite://") {
             let path = rest.split('?').next().unwrap_or_default();
             if let Some(dir) = std::path::Path::new(path).parent() {

@@ -9,11 +9,12 @@ requests into `CommandRegistry::call` and results back out.
 - **No transport dependency.** The engine never imports clap, axum or rmcp
   (`make import_lint` enforces it).
 - **One contract per command.** `Input` / `Output` derive `JsonSchema`; the same
-  schemas become the CLI args, the REST body and the MCP `inputSchema` /
+  schemas validate the CLI's `--args` JSON, the REST body and the MCP `inputSchema` /
   `outputSchema`.
 - **Policy on the command, not the transport.** `risk()` (side effects) and
   `expose()` (which `Surface`s see it) are declared once; `CommandRegistry::call`
-  enforces visibility and the auth scope for every transport.
+  enforces visibility for every transport and the auth scope whenever there is a
+  caller identity (REST, MCP; the CLI has none).
 - **Errors are user-facing.** `CommandError` text reaches people and models;
   upstream details go through `CommandError::internal`, which logs them.
 
@@ -27,7 +28,7 @@ requests into `CommandRegistry::call` and results back out.
 | `auth` | API keys (`sk_`, SHA-256 at rest) and scopes |
 | `idempotency` | Storage behind the REST `Idempotency-Key` contract |
 | `llm` | `LlmOps`, `LlmClient` (`provider/model`, retries, fallback model), `FakeLlm` |
-| `error`, `types` | `CommandError`, `ErrorCode` |
+| `error` | `CommandError`, `ErrorCode` |
 
 ## Usage
 

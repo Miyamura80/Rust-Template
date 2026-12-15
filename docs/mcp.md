@@ -34,8 +34,8 @@ hostname.
 ## Tool surface
 
 - Every command with `expose().mcp` becomes a tool. `inputSchema` and
-  `outputSchema` come from the command's `JsonSchema` types; results go to
-  `structuredContent`.
+  `outputSchema` come from the command's `JsonSchema` types; object outputs go to
+  `structuredContent`, other outputs are sent as text with no `outputSchema`.
 - `Risk::Read` maps to `readOnlyHint`; `Risk::Dangerous` maps to
   `destructiveHint`, and `/mcp?dangerous_tools=false` hides those tools.
 - Auth: with auth on, `/mcp` needs `Authorization: Bearer sk_...`. The key's
