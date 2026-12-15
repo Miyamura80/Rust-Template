@@ -165,6 +165,8 @@ impl AppConfig {
         }
         if !self.rate_limit.enabled {
             warnings.push("rate limiting is disabled; unset rate_limit.enabled");
+        } else if self.rate_limit.requests_per_minute == 0 {
+            warnings.push("rate_limit.requests_per_minute is 0, which disables rate limiting");
         }
         if self.server.cors_allow_origins.is_empty() {
             warnings.push("CORS is permissive (any origin); set server.cors_allow_origins");

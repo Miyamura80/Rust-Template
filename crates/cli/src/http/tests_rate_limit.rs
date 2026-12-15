@@ -71,7 +71,9 @@ async fn over_the_limit_is_429_with_retry_after_and_other_keys_are_unaffected() 
         .unwrap()
         .parse()
         .unwrap();
-    assert_eq!(retry, 60);
+    // One request a minute, so the wait is at most a minute; wall-clock
+    // time between requests can shave a second or so off it.
+    assert!((1..=60).contains(&retry), "retry-after {retry}");
     let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
         .await
         .unwrap();
@@ -174,8 +176,56 @@ async fn connect_info_keys_anonymous_traffic_by_ip() {
         r.extensions_mut().insert(ConnectInfo(addr));
         r
     };
-    let ok = |r: axum::response::Response| r.status() == StatusCode::OK;
-    assert!(ok(app.clone().oneshot(from("10.0.0.1")).await.unwrap()));
-    assert!(!ok(app.clone().oneshot(from("10.0.0.1")).await.unwrap()));
-    assert!(ok(app.oneshot(from("10.0.0.2")).await.unwrap()));
+    let status = |r: axum::response::Response| r.status();
+    assert_eq!(
+        status(app.clone().oneshot(from("10.0.0.1")).await.unwrap()),
+        StatusCode::OK
+    );
+    assert_eq!(
+        status(app.clone().oneshot(from("10.0.0.1")).await.unwrap()),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        status(app.oneshot(from("10.0.0.2")).await.unwrap()),
+        StatusCode::OK
+    );
+}
+
+#[cfg(feature = "mcp")]
+fn mcp_list(key: &str) -> Request<Body> {
+    let body = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+        "params": { "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { "name": "t", "version": "0" },
+            "io.modelcontextprotocol/clientCapabilities": {}
+        } }
+    });
+    Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "tools/list")
+        .header("authorization", format!("Bearer {key}"))
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn mcp_shares_the_subjects_bucket_and_returns_429() {
+    let (app, alice, bob) = app_with_keys(2).await;
+    // REST and /mcp draw on one bucket per subject.
+    let r = app.clone().oneshot(list(&alice)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app.clone().oneshot(mcp_list(&alice)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app.clone().oneshot(mcp_list(&alice)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.headers().contains_key("retry-after"));
+    let r = app.oneshot(mcp_list(&bob)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
 }

@@ -270,4 +270,11 @@ fn rate_limit_defaults_and_env_overrides() {
         .production_warnings()
         .iter()
         .any(|w| w.contains("rate limiting")));
+    // Enabled but with a zero rate is just as off, and says so.
+    cfg.rate_limit.enabled = true;
+    cfg.rate_limit.requests_per_minute = 0;
+    assert!(cfg
+        .production_warnings()
+        .iter()
+        .any(|w| w.contains("requests_per_minute is 0")));
 }

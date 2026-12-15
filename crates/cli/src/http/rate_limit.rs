@@ -84,19 +84,24 @@ impl RateLimiter {
         // the map is still a valid map.
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let known = st.tat.contains_key(key);
-        if !known
-            && (st.tat.len() >= self.max_tracked
-                || now.saturating_duration_since(st.last_sweep) >= SWEEP_EVERY)
-        {
+        let full = !known && st.tat.len() >= self.max_tracked;
+        if full || now.saturating_duration_since(st.last_sweep) >= SWEEP_EVERY {
             st.tat.retain(|_, tat| *tat > now);
             st.last_sweep = now;
-            if st.tat.len() >= self.max_tracked {
+            if !known && st.tat.len() >= self.max_tracked {
                 tracing::warn!(
                     tracked = st.tat.len(),
                     "rate limiter full; refusing new subjects"
                 );
+                // The soonest a slot frees is when the earliest bucket drains.
+                let soonest = st
+                    .tat
+                    .values()
+                    .map(|tat| tat.saturating_duration_since(now))
+                    .min()
+                    .unwrap_or(self.interval);
                 return Decision::Reject {
-                    retry_after: self.interval,
+                    retry_after: soonest.max(Duration::from_secs(1)),
                 };
             }
         }
@@ -221,12 +226,46 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(rl.check_at("a", t0), Decision::Allow);
         assert_eq!(rl.check_at("b", t0), Decision::Allow);
-        // Full and nothing idle yet: a new subject is refused.
-        assert!(matches!(rl.check_at("c", t0), Decision::Reject { .. }));
+        // Full and nothing idle yet: a new subject is refused until the
+        // soonest bucket drains.
+        assert_eq!(
+            rl.check_at("c", t0),
+            Decision::Reject {
+                retry_after: Duration::from_secs(1)
+            }
+        );
         assert_eq!(rl.tracked(), 2);
         // Once a and b drained, they are swept and c gets in.
         let later = t0 + Duration::from_secs(2);
         assert_eq!(rl.check_at("c", later), Decision::Allow);
+        assert_eq!(rl.tracked(), 1);
+    }
+
+    #[test]
+    fn a_full_map_advertises_the_soonest_drain() {
+        let rl = limiter(60, 5, 1);
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            assert_eq!(rl.check_at("a", t0), Decision::Allow);
+        }
+        // a's bucket is 5 intervals deep, so that is when a slot frees.
+        assert_eq!(
+            rl.check_at("b", t0),
+            Decision::Reject {
+                retry_after: Duration::from_secs(5)
+            }
+        );
+    }
+
+    #[test]
+    fn traffic_from_known_subjects_also_sweeps_idle_buckets() {
+        let rl = limiter(60, 1, 10);
+        let t0 = Instant::now();
+        assert_eq!(rl.check_at("a", t0), Decision::Allow);
+        assert_eq!(rl.check_at("b", t0), Decision::Allow);
+        let later = t0 + SWEEP_EVERY + Duration::from_secs(1);
+        // b drained long ago; a's next request sweeps it.
+        assert_eq!(rl.check_at("a", later), Decision::Allow);
         assert_eq!(rl.tracked(), 1);
     }
 
