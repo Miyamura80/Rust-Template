@@ -61,7 +61,7 @@ delete luna.available_in_plans;
 fs.writeFileSync(out, JSON.stringify({ models: [luna] }, null, 1));
 JS
 [ -s "$tmp_catalog" ] || { echo "FATAL: could not build the model catalog from $CODEX_BIN"; exit 1; }
-mv -f "$tmp_catalog" "$catalog" || { echo "FATAL: writing $catalog"; exit 1; }
+mv -fT "$tmp_catalog" "$catalog" || { echo "FATAL: writing $catalog"; exit 1; }
 
 # The API key goes in the X-API-KEY header appctl's auth middleware checks, not in
 # the URL. If CODEX_HOME was overridden to a home holding a config this harness
@@ -110,5 +110,5 @@ http_headers = { "X-API-KEY" = "$API_KEY" }
 default_tools_approval_mode = "approve"
 tool_timeout_sec = 300
 TOML
-chmod 600 "$tmp_cfg" && mv -f "$tmp_cfg" "$cfg" || { rm -f "$tmp_cfg"; echo "FATAL: writing $cfg"; exit 1; }
+chmod 600 "$tmp_cfg" && mv -fT "$tmp_cfg" "$cfg" || { rm -f "$tmp_cfg"; echo "FATAL: writing $cfg"; exit 1; }
 echo "configured: ChatGPT app -> OpenRouter $OPENROUTER_MODEL; MCP $MCP_SERVER_NAME -> $MCP_URL"
