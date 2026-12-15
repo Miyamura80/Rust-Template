@@ -35,7 +35,7 @@ mint_key(){
 # and delete notes). One started from an older build is restarted, so scenarios
 # never run against a stale binary or its stale embedded ui:// HTML.
 BIN_STAMP="$E2E_HOME/rust-server.bin-stamp"
-bin_id(){ stat -c '%Y %s' "$APPCTL"; }
+bin_id(){ stat -Lc '%d %i %y %s' "$APPCTL"; }
 server_pid(){
   for p in $(harness_pids); do
     tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q -- "serve --host 127.0.0.1 --port $SRV_PORT" && echo "$p"
