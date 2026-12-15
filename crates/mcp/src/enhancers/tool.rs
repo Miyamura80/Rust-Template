@@ -71,6 +71,8 @@ pub(crate) struct Round {
     mrtr: Arc<Mrtr>,
     binding: Vec<u8>,
     flow: String,
+    /// The flow's fixed deadline (unix ms), carried in every state.
+    exp: i64,
     /// Rounds already issued for this call (0 on the first request).
     round: u32,
     /// True when this request carried a verified `requestState`.
@@ -96,12 +98,14 @@ impl Round {
             round,
             mut answers,
             pending,
+            exp,
             ..
         } = state.unwrap_or_default();
         // Only answers to the questions this state asked count; anything else
         // in `inputResponses` is ignored, and without a state nothing is
         // pending, so answers cannot skip a question. A malformed answer is
         // dropped, so the question is asked again.
+        let exp = if resumed { exp } else { mrtr.flow_deadline() };
         let mut responses = responses.unwrap_or_default();
         for key in pending {
             if let Some(v) = responses.remove(&key) {
@@ -114,6 +118,7 @@ impl Round {
             mrtr,
             binding,
             flow: if resumed { flow } else { engine::new_run_id() },
+            exp,
             round,
             resumed,
             answers,
@@ -186,7 +191,14 @@ impl EnhancedTool {
                     .map_or("anonymous", |i| i.subject.as_str());
                 let claimed = r
                     .mrtr
-                    .consume(&self.caps, subject, &self.schema.name, &r.flow, &self.input)
+                    .consume(
+                        &self.caps,
+                        subject,
+                        &self.schema.name,
+                        &r.flow,
+                        r.exp,
+                        &self.input,
+                    )
                     .await;
                 if let Err(e) = claimed {
                     self.state = CallState::Failed;
@@ -322,6 +334,7 @@ impl EnhancedTool {
             round: r.round + 1,
             answers: std::mem::take(&mut r.answers),
             pending: vec![key.clone()],
+            exp: r.exp,
         };
         let sealed = r.mrtr.seal(&state, &r.binding)?;
         let requests: InputRequests = [(key, request)].into_iter().collect();

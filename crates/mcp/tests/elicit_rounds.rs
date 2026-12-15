@@ -4,170 +4,9 @@
 //! `inputResponses` and the echoed state. In-process through axum, stateless
 //! requests, raw JSON so the wire shapes are asserted.
 
-use app_mcp::{streamable_http, HttpOptions, McpOptions};
-use axum::body::Body;
-use axum::extract::Request as AxumRequest;
-use axum::http::{Request, StatusCode};
-use axum::middleware::{self, Next};
-use axum::Router;
-use engine::{AppContext, CommandRegistry, Db, Identity};
-use http_body_util::BodyExt;
-use serde_json::{json, Value};
-use std::sync::Arc;
-use std::time::Duration;
-use tower::ServiceExt;
+mod elicit_support;
 
-/// Stand-in for the auth middleware: `x-test-user: alice` becomes an
-/// `Identity` with both service scopes.
-async fn fake_auth(mut req: AxumRequest, next: Next) -> axum::response::Response {
-    if let Some(user) = req
-        .headers()
-        .get("x-test-user")
-        .and_then(|v| v.to_str().ok())
-    {
-        let identity = Identity {
-            subject: user.to_owned(),
-            scopes: vec!["services:read".into(), "services:execute".into()],
-        };
-        req.extensions_mut().insert(identity);
-    }
-    next.run(req).await
-}
-
-async fn app_with(options: McpOptions) -> Router {
-    let caps = AppContext::default().with_db(Db::in_memory().await.unwrap());
-    let svc = streamable_http(
-        Arc::new(caps),
-        Arc::new(CommandRegistry::new()),
-        options,
-        HttpOptions::default(),
-    );
-    Router::new()
-        .nest_service("/mcp", svc)
-        .layer(middleware::from_fn(fake_auth))
-}
-
-async fn app() -> Router {
-    app_with(McpOptions::default()).await
-}
-
-/// What the client declares on every request.
-#[derive(Clone, Copy)]
-enum Client {
-    Elicits,
-    Plain,
-}
-
-/// One stateless 2026-07-28 request; returns the JSON-RPC response.
-async fn rpc(app: &Router, user: &str, client: Client, method: &str, mut params: Value) -> Value {
-    let caps = match client {
-        Client::Elicits => json!({ "elicitation": { "form": {} } }),
-        Client::Plain => json!({}),
-    };
-    params["_meta"] = json!({
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientInfo": { "name": "e2e", "version": "0" },
-        "io.modelcontextprotocol/clientCapabilities": caps
-    });
-    let mut b = Request::builder()
-        .method("POST")
-        .uri("/mcp")
-        .header("host", "localhost")
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .header("mcp-protocol-version", "2026-07-28")
-        .header("mcp-method", method)
-        .header("x-test-user", user);
-    if let Some(n) = params["name"].as_str() {
-        b = b.header("mcp-name", n);
-    }
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-    let resp = app
-        .clone()
-        .oneshot(b.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
-    serde_json::from_str(&text).unwrap_or_else(|_| {
-        text.lines()
-            .filter_map(|l| l.strip_prefix("data:"))
-            .find_map(|d| serde_json::from_str(d.trim()).ok())
-            .unwrap_or_else(|| panic!("no JSON-RPC message: {text}"))
-    })
-}
-
-async fn call(app: &Router, user: &str, client: Client, params: Value) -> Value {
-    rpc(app, user, client, "tools/call", params).await
-}
-
-async fn create_note(app: &Router, user: &str) -> String {
-    let r = call(
-        app,
-        user,
-        Client::Plain,
-        json!({ "name": "note_create", "arguments": { "body": "x" } }),
-    )
-    .await;
-    r["result"]["structuredContent"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{r}"))
-        .to_owned()
-}
-
-async fn notes_left(app: &Router, user: &str) -> usize {
-    let r = call(
-        app,
-        user,
-        Client::Plain,
-        json!({ "name": "note_list", "arguments": {} }),
-    )
-    .await;
-    r["result"]["structuredContent"]["notes"]
-        .as_array()
-        .unwrap()
-        .len()
-}
-
-/// First round of `note_delete`: returns (question key, requestState).
-async fn ask_delete(app: &Router, user: &str, id: &str) -> (String, String) {
-    let r = call(
-        app,
-        user,
-        Client::Elicits,
-        json!({ "name": "note_delete", "arguments": { "id": id } }),
-    )
-    .await;
-    let result = &r["result"];
-    assert_eq!(result["resultType"], "input_required", "{r}");
-    let requests = result["inputRequests"].as_object().expect("inputRequests");
-    assert_eq!(requests.len(), 1, "{r}");
-    let (key, req) = requests.iter().next().unwrap();
-    assert_eq!(req["method"], "elicitation/create");
-    assert_eq!(req["params"]["mode"], "form");
-    let message = req["params"]["message"].as_str().unwrap();
-    assert!(message.starts_with("Delete note"), "{message}");
-    assert_eq!(
-        req["params"]["requestedSchema"]["properties"]["confirm"]["type"],
-        "boolean"
-    );
-    let state = result["requestState"].as_str().expect("requestState");
-    (key.clone(), state.to_owned())
-}
-
-fn retry(id: &str, key: &str, state: &str, answer: Value) -> Value {
-    json!({
-        "name": "note_delete",
-        "arguments": { "id": id },
-        "inputResponses": { key: answer },
-        "requestState": state,
-    })
-}
-
-fn yes() -> Value {
-    json!({ "action": "accept", "content": { "confirm": true } })
-}
+use elicit_support::*;
 
 #[tokio::test]
 async fn input_required_round_trip_deletes_after_confirmation() {
@@ -421,6 +260,77 @@ async fn mutating_command_runs_exactly_once_across_replayed_retries() {
     assert_eq!(r["result"]["isError"], true, "{r}");
     assert!(r.to_string().contains("CONFLICT"), "{r}");
     assert_eq!(notes_left(&app, "alice").await, 0);
+}
+
+#[tokio::test]
+async fn a_state_replayed_without_the_elicitation_capability_is_rejected() {
+    let app = app().await;
+    let id = create_note(&app, "alice").await;
+    let (key, state) = ask_delete(&app, "alice", &id).await;
+    // Declined, then the same state sent by a client that no longer
+    // declares elicitation: it must not fall back to a headless delete.
+    let no = json!({ "action": "decline" });
+    let r = call(&app, "alice", Client::Plain, retry(&id, &key, &state, no)).await;
+    assert!(r["error"].is_object(), "{r}");
+    assert_eq!(notes_left(&app, "alice").await, 1);
+
+    // And after a confirmed delete, the same replay cannot run it again.
+    let id2 = create_note(&app, "alice").await;
+    let (key2, state2) = ask_delete(&app, "alice", &id2).await;
+    let ok = call(
+        &app,
+        "alice",
+        Client::Elicits,
+        retry(&id2, &key2, &state2, yes()),
+    )
+    .await;
+    assert_eq!(ok["result"]["structuredContent"]["deleted"], true, "{ok}");
+    let replay = call(
+        &app,
+        "alice",
+        Client::Plain,
+        retry(&id2, &key2, &state2, yes()),
+    )
+    .await;
+    assert!(replay["error"].is_object(), "{replay}");
+}
+
+#[tokio::test]
+async fn a_consumed_flow_cannot_be_resumed_by_a_newer_state() {
+    let app = app().await;
+    let id = create_note(&app, "alice").await;
+    let (key, state) = ask_delete(&app, "alice", &id).await;
+    let ok = call(
+        &app,
+        "alice",
+        Client::Elicits,
+        retry(&id, &key, &state, yes()),
+    )
+    .await;
+    assert_eq!(ok["result"]["structuredContent"]["deleted"], true, "{ok}");
+
+    // Resend the original state without an answer: the server asks again
+    // with a newer state of the same flow. Answering that one must not run
+    // the command a second time.
+    let again = call(
+        &app,
+        "alice",
+        Client::Elicits,
+        json!({ "name": "note_delete", "arguments": { "id": id }, "requestState": state }),
+    )
+    .await;
+    assert_eq!(again["result"]["resultType"], "input_required", "{again}");
+    let req = again["result"]["inputRequests"].as_object().unwrap();
+    let k = req.keys().next().unwrap().clone();
+    let newer = again["result"]["requestState"].as_str().unwrap().to_owned();
+    let r = call(
+        &app,
+        "alice",
+        Client::Elicits,
+        retry(&id, &k, &newer, yes()),
+    )
+    .await;
+    assert!(r.to_string().contains("CONFLICT"), "{r}");
 }
 
 #[tokio::test]

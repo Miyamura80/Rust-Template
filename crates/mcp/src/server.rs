@@ -124,6 +124,15 @@ impl McpServer {
             None => None,
         };
         if !enhancers::declares_form_elicitation(context) {
+            // A resumed call keeps its safeguards: dropping the capability
+            // must not turn a confirmed (or declined) flow into a headless
+            // run that skips the single-use claim.
+            if state.is_some() {
+                return Err(McpError::invalid_params(
+                    "requestState needs the form elicitation capability it was issued under",
+                    None,
+                ));
+            }
             return Ok(Channel::None);
         }
         Ok(Channel::Rounds(Box::new(Round::new(

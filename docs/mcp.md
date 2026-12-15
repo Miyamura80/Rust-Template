@@ -84,7 +84,9 @@ pattern (SEP-2322) instead, which needs no back-channel, so it works on `/mcp`:
   it must ask the same questions in the same order for the same input, and
   ask before calling a mutating command (asking after one ran is refused).
 - `requestState` is HMAC-SHA256 sealed (rmcp's `RequestStateCodec`) with a
-  TTL (`McpOptions::request_state_ttl`, default 10 minutes) and bound to the
+  TTL (`McpOptions::request_state_ttl`, default 10 minutes, at most 24 hours)
+  that runs from the first round: every state of one call expires by then,
+  however many rounds it takes. It is bound to the
   caller's identity, the tool and a digest of its arguments. Tampered, expired,
   foreign or rebound state is a JSON-RPC `invalid_params` error. Answers count
   only for the questions the state says are pending, so a client cannot skip
@@ -92,7 +94,10 @@ pattern (SEP-2322) instead, which needs no back-channel, so it works on `/mcp`:
 - The payload is signed, not encrypted: do not elicit secrets.
 - Single use: before a mutating command runs on a resumed call, the flow id is
   claimed in the `idempotency_keys` table (in memory without a database). A
-  replayed final retry gets `CONFLICT` instead of a second execution.
+  replayed final retry gets `CONFLICT` instead of a second execution, and the
+  claim lasts at least as long as any state of that call. A retry that echoes
+  a `requestState` without declaring form elicitation is an `invalid_params`
+  error rather than a headless run.
 - `McpOptions::request_state_key` sets the HMAC key (32+ bytes). Unset, each
   process uses a random key, so a pending question does not survive a restart
   and cannot be answered on another replica. `appctl` does not configure it

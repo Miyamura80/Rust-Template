@@ -69,6 +69,11 @@ pub(crate) struct State {
     pub answers: BTreeMap<String, Value>,
     /// Keys asked in the round this state was issued with.
     pub pending: Vec<String>,
+    /// When the whole flow ends (unix ms), fixed on its first round. Every
+    /// state of the flow expires by then, however many rounds it takes, and
+    /// the single-use record outlives it, so a consumed flow cannot be
+    /// resumed by a newer state.
+    pub exp: i64,
 }
 
 /// Process-wide MRTR machinery, shared by every session of one server.
@@ -104,11 +109,20 @@ impl Mrtr {
             }
             None => Self::random_codec(),
         };
+        // The DB single-use record lasts RETENTION_MS; a flow must not
+        // outlive it.
+        let max = Duration::from_millis(engine::idempotency::RETENTION_MS.unsigned_abs());
         Self {
             codec,
-            ttl,
+            ttl: ttl.min(max),
             used: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Deadline for a flow that starts now.
+    pub(crate) fn flow_deadline(&self) -> i64 {
+        let ttl_ms = i64::try_from(self.ttl.as_millis()).unwrap_or(i64::MAX);
+        engine::db::now_ms().saturating_add(ttl_ms)
     }
 
     fn random_codec() -> RequestStateCodec {
@@ -116,7 +130,10 @@ impl Mrtr {
     }
 
     pub(crate) fn seal(&self, state: &State, binding: &[u8]) -> Result<String, CommandError> {
-        let opts = SealOptions::new().associated_data(binding).ttl(self.ttl);
+        // A state never outlives its flow.
+        let left = state.exp.saturating_sub(engine::db::now_ms()).max(1);
+        let ttl = Duration::from_millis(left.unsigned_abs()).min(self.ttl);
+        let opts = SealOptions::new().associated_data(binding).ttl(ttl);
         self.codec
             .seal_json_with(state, &opts)
             .map_err(|e| CommandError::internal("sealing requestState", e))
@@ -126,7 +143,14 @@ impl Mrtr {
     /// cause is logged at debug only.
     pub(crate) fn open(&self, sealed: &str, binding: &[u8]) -> Result<State, ()> {
         match self.codec.open_json_with::<State>(sealed, binding) {
-            Ok(s) if s.v == 1 && !s.flow.is_empty() && s.round <= MAX_ROUNDS => Ok(s),
+            Ok(s)
+                if s.v == 1
+                    && !s.flow.is_empty()
+                    && s.round <= MAX_ROUNDS
+                    && s.exp > engine::db::now_ms() =>
+            {
+                Ok(s)
+            }
             Ok(_) => Err(()),
             Err(e) => {
                 tracing::debug!(error = %e, "requestState rejected");
@@ -143,6 +167,7 @@ impl Mrtr {
         subject: &str,
         tool: &str,
         flow: &str,
+        flow_exp: i64,
         args: &Value,
     ) -> Result<(), CommandError> {
         let fresh = match caps.db() {
@@ -158,9 +183,8 @@ impl Mrtr {
                 let now = engine::db::now_ms();
                 let mut used = self.used.lock().unwrap_or_else(|p| p.into_inner());
                 used.retain(|_, exp| *exp > now);
-                let ttl_ms = i64::try_from(self.ttl.as_millis()).unwrap_or(i64::MAX);
-                used.insert(flow.to_owned(), now.saturating_add(ttl_ms))
-                    .is_none()
+                // Kept until the flow's own deadline: no state of it opens later.
+                used.insert(flow.to_owned(), flow_exp).is_none()
             }
         };
         if fresh {
@@ -191,6 +215,7 @@ mod tests {
             round: 1,
             answers: BTreeMap::new(),
             pending: vec!["q0".into()],
+            exp: engine::db::now_ms() + 60_000,
         }
     }
 
@@ -198,8 +223,9 @@ mod tests {
     fn sealed_state_round_trips_only_with_the_same_binding() {
         let m = Mrtr::new(None, DEFAULT_STATE_TTL);
         let b = binding("alice", "note_delete", &json!({"id": "1"}));
-        let sealed = m.seal(&state(), &b).unwrap();
-        assert_eq!(m.open(&sealed, &b).unwrap(), state());
+        let st = state();
+        let sealed = m.seal(&st, &b).unwrap();
+        assert_eq!(m.open(&sealed, &b).unwrap(), st);
         // Argument key order does not matter; values, tool and user do.
         let same = binding("alice", "note_delete", &json!({"id": "1"}));
         assert!(m.open(&sealed, &same).is_ok());
@@ -232,6 +258,12 @@ mod tests {
         let s = short.seal(&state(), &b).unwrap();
         std::thread::sleep(Duration::from_millis(5));
         assert!(short.open(&s, &b).is_err());
+        // A fresh token of a flow whose deadline has passed does not open,
+        // even within the token's own TTL.
+        let mut done = state();
+        done.exp = engine::db::now_ms() - 1;
+        let late = m.seal(&done, &b).unwrap();
+        assert!(m.open(&late, &b).is_err());
     }
 
     #[test]
@@ -248,9 +280,10 @@ mod tests {
         let m = Mrtr::new(None, DEFAULT_STATE_TTL);
         let caps = AppContext::default();
         let args = json!({});
-        assert!(m.consume(&caps, "a", "t", "f1", &args).await.is_ok());
-        let again = m.consume(&caps, "a", "t", "f1", &args).await;
+        let exp = m.flow_deadline();
+        assert!(m.consume(&caps, "a", "t", "f1", exp, &args).await.is_ok());
+        let again = m.consume(&caps, "a", "t", "f1", exp, &args).await;
         assert!(matches!(again, Err(CommandError::Conflict(_))), "{again:?}");
-        assert!(m.consume(&caps, "a", "t", "f2", &args).await.is_ok());
+        assert!(m.consume(&caps, "a", "t", "f2", exp, &args).await.is_ok());
     }
 }
