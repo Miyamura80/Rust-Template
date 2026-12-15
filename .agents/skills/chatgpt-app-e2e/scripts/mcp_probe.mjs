@@ -108,6 +108,8 @@ async function rpc(method, params, name) {
 		method: "POST",
 		headers,
 		body: JSON.stringify(body),
+		// run_test.sh does not bound this process; a stalled /mcp must fail.
+		signal: AbortSignal.timeout(30_000),
 	});
 	const text = await res.text();
 	const json = (t) => {
