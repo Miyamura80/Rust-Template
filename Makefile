@@ -121,7 +121,10 @@ test: ## Run Rust tests
 	cargo test --workspace
 	@echo "$(GREEN)✅Rust Tests Passed.$(RESET)"
 
-TEST_DATABASE_URL ?= postgres://postgres@127.0.0.1:5432/apptest
+# Same credentials as the CI Postgres service (.github/workflows/rust_checks.yaml).
+TEST_DATABASE_URL ?= postgres://postgres:postgres@127.0.0.1:5432/apptest
+
+.PHONY: test_postgres
 
 # Exported, not interpolated into the recipe: a URL with `&` options stays one
 # value, and the URL (which may hold a password) is never echoed.
