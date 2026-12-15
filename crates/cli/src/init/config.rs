@@ -224,6 +224,11 @@ impl Config {
                     feature: surface.cargo_feature().to_string(),
                 });
                 if surface == Surface::HttpApi {
+                    // `oauth` enables `http-api`, so it has to go too.
+                    ops.push(PruneOp::DropCargoDefaultFeature {
+                        manifest: cli_manifest.clone(),
+                        feature: "oauth".to_string(),
+                    });
                     ops.push(PruneOp::DeletePath(root.join("crates/cli/src/http")));
                 }
             }
@@ -388,6 +393,10 @@ mod tests {
         assert!(ops.iter().any(|o| matches!(
             o,
             PruneOp::DropCargoDefaultFeature { feature, .. } if feature == "http-api"
+        )));
+        assert!(ops.iter().any(|o| matches!(
+            o,
+            PruneOp::DropCargoDefaultFeature { feature, .. } if feature == "oauth"
         )));
         assert!(ops
             .iter()

@@ -19,6 +19,11 @@ Registration.
 
 `/api/v1` is unchanged: it accepts API keys only.
 
+OAuth mode is compiled in by the `oauth` cargo feature of `appctl` (on by
+default). It brings the JWT, JWKS-fetch and TLS dependencies; drop it from the
+`default` list in `crates/cli/Cargo.toml` to build without them, and
+`oauth.enabled: true` then stops `serve` at startup.
+
 ## Configuration
 
 ```yaml
@@ -98,8 +103,8 @@ Each bearer value that does not start with `sk_` is validated as a JWT:
   since have rotated out) until a fetch succeeds.
 - **Claims**: `iss` equals `oauth.issuer`; `aud` contains `oauth.resource`
   (tokens minted for another resource are refused, never passed through);
-  `exp` is required and, like `nbf` when present, holds within `leeway_secs`; `sub` is present and becomes the
-  caller's identity. API-key `user_id`s and OAuth `sub`s share one namespace,
+  `exp` is required and, like `nbf` when present, holds within `leeway_secs`; `sub`
+  must be present and not blank, and becomes the caller's identity. API-key `user_id`s and OAuth `sub`s share one namespace,
   so an API key created for a user's `sub` sees the same data.
 - **Discovery**: with no `jwks_url`, the `jwks_uri` comes from the issuer's
   RFC 8414 metadata (or OpenID configuration), whose `issuer` must match. A
@@ -110,11 +115,11 @@ Each bearer value that does not start with `sk_` is validated as a JWT:
 ## Scopes
 
 Scopes come from the `scope` claim (space separated) or `scp` (string or
-list). Each is mapped through `scope_map`, whose targets must be
-`services:read` or `services:execute` (anything else is a startup error);
-`services:read`,
-`services:execute` and `services:*` map to themselves, and anything else
-(including a bare `*`) is dropped. `services:execute` implies `services:read`.
+list). A scope that is a `scope_map` key becomes its target, which must be
+`services:read` or `services:execute` (anything else is a startup error). A
+scope that is not a key is kept only if it is `services:read`,
+`services:execute` or `services:*`; every other unmapped scope (including a
+bare `*`) is dropped. `services:execute` implies `services:read`.
 
 Before a JWT request reaches the MCP server, its scopes are checked against
 the request: a `tools/call` of a mutating tool needs `services:execute`;
@@ -127,7 +132,8 @@ WWW-Authenticate: Bearer error="insufficient_scope", scope="services:execute", r
 ```
 
 With a `scope_map` and the default `scopes_supported`, the metadata advertises
-the `scope_map` keys instead of the template names. With a `scope_map`, both
+the `scope_map` keys in place of each template name they map to; a template
+name that no key maps to stays listed. With a `scope_map`, both
 challenges name the authorization server's scope
 instead: the first entry of `scopes_supported` that maps to the needed
 permission, else the alphabetically first `scope_map` key that does. With

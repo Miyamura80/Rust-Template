@@ -13,15 +13,19 @@ path = "src/main.rs"
 # The template ships with every surface enabled. `appctl init` prunes a surface
 # by dropping its feature from this `default` list (via toml_edit), so a
 # `cli-only` or `server-only` project compiles without the code it doesn't use.
-default = ["cli", "http-api", "mcp"]
+default = ["cli", "http-api", "mcp", "oauth"]
 # CLI subcommands (list / call). `http-api` keeps them too: `appctl call` is how
 # an operator mints API keys (`api_key_create` is CLI-only) in a server build.
 cli = []
 # The axum HTTP API (`appctl serve`) and its tower middleware stack.
-http-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:sqlx", "dep:jsonwebtoken", "dep:reqwest", "dep:rustls"]
+http-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:sqlx"]
 # The MCP transport: `appctl mcp` (stdio), plus `/mcp` on `appctl serve` when
 # `http-api` is also on.
 mcp = ["dep:app-mcp"]
+# OAuth 2.1 resource-server mode for `/mcp` (`oauth.enabled`): JWT
+# verification and JWKS fetches. Drop it to build without those dependencies;
+# `oauth.enabled: true` is then a startup error.
+oauth = ["http-api", "dep:jsonwebtoken", "dep:reqwest", "dep:rustls"]
 
 [dependencies]
 engine = { path = "../engine" }

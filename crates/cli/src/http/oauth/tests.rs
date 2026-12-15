@@ -189,6 +189,30 @@ fn challenges_name_the_authorization_servers_scopes() {
 }
 
 #[test]
+fn a_partial_scope_map_keeps_the_unmapped_template_scope() {
+    // Only execute is renamed: read keeps its template name, so the metadata
+    // must still advertise it next to the issuer's name for execute.
+    let mut c = cfg("https://api.example.com/mcp");
+    c.scope_map
+        .insert("mcp:write".into(), "services:execute".into());
+    let r = rs(&c);
+    assert_eq!(
+        r.metadata()["scopes_supported"],
+        json!(["services:read", "mcp:write"])
+    );
+    let first = r.challenge_401(None);
+    assert!(
+        first.to_str().unwrap().contains("scope=\"services:read\""),
+        "{first:?}"
+    );
+    let step_up = r.challenge_403("services:execute", "x");
+    assert!(
+        step_up.to_str().unwrap().contains("scope=\"mcp:write\""),
+        "{step_up:?}"
+    );
+}
+
+#[test]
 fn a_trailing_slash_resource_is_kept_verbatim() {
     let r = rs(&cfg("https://api.example.com/mcp/"));
     assert_eq!(r.metadata()["resource"], "https://api.example.com/mcp/");

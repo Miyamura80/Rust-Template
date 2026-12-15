@@ -287,17 +287,21 @@ impl ResourceServer {
     }
 }
 
-/// `scopes_supported` as configured, except that the default (the template
-/// names) gives way to the `scope_map` keys when there are any: an issuer with
-/// its own scope names does not grant the template ones.
+/// `scopes_supported` as configured, except that with the default (the
+/// template names) each template scope a `scope_map` entry grants is replaced
+/// by the keys that map to it: an issuer with its own scope names does not
+/// grant the template ones. A template scope no entry grants stays, since
+/// clients still request it by its own name.
 fn scopes_supported(cfg: &OAuthConfig) -> Vec<String> {
     let default = OAuthConfig::default().scopes_supported;
     if cfg.scope_map.is_empty() || cfg.scopes_supported != default {
         return cfg.scopes_supported.clone();
     }
+    let mapped = |t: &String| cfg.scope_map.values().any(|m| m == t);
     let mut keys: Vec<String> = cfg.scope_map.keys().cloned().collect();
     keys.sort();
-    keys
+    let kept = default.into_iter().filter(|t| !mapped(t));
+    kept.chain(keys).collect()
 }
 
 /// The authorization-server scope a client should request for `template`.
