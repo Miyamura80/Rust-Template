@@ -191,11 +191,10 @@ pub(super) async fn send(
             }
         })?;
     let status = resp.status();
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| LlmError::BadResponse(e.without_url().to_string()))?;
     if !status.is_success() {
+        // Gateways often answer 429/5xx with HTML or an empty body; keep the
+        // status (so retries still apply) whatever the body is.
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
         // Kept for the log only; `From<LlmError> for CommandError` drops it.
         let message = body["error"]["message"]
             .as_str()
@@ -209,6 +208,10 @@ pub(super) async fn send(
             message,
         });
     }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| LlmError::BadResponse(e.without_url().to_string()))?;
     wire.parse(&body)
 }
 

@@ -109,12 +109,15 @@ impl From<LlmError> for crate::CommandError {
     fn from(e: LlmError) -> Self {
         use crate::CommandError as E;
         match e {
-            // These texts are ours: a config key, the caller's model string,
-            // a refusal category.
+            // These texts are ours: a config key, the caller's model string.
             LlmError::MissingKey { .. } | LlmError::UnknownModel(_) => {
                 E::DependencyMissing(e.to_string())
             }
-            LlmError::Refusal(_) => E::InvalidInput(e.to_string()),
+            // The refusal category comes from the provider: log it, don't echo it.
+            LlmError::Refusal(_) => {
+                tracing::info!(error = %e, "llm refused");
+                E::InvalidInput("the model declined to answer this prompt".into())
+            }
             LlmError::Http {
                 provider, status, ..
             } => {

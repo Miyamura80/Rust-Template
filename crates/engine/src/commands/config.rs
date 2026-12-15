@@ -196,8 +196,9 @@ impl Command for ConfigSet {
             )));
         }
         let path = app_config::local_override_path();
-        let mut doc: Value = match std::fs::read_to_string(&path) {
-            Ok(text) if !text.trim().is_empty() => serde_saphyr::from_str(&text).map_err(|e| {
+        let previous = std::fs::read_to_string(&path).ok();
+        let mut doc: Value = match previous.as_deref() {
+            Some(text) if !text.trim().is_empty() => serde_saphyr::from_str(text).map_err(|e| {
                 CommandError::internal("the local override file is not valid YAML", e)
             })?,
             _ => Value::Object(Default::default()),
@@ -212,9 +213,22 @@ impl Command for ConfigSet {
         std::fs::write(&path, yaml)
             .map_err(|e| CommandError::internal("writing the override file", e))?;
         if let Err(e) = app_config::reload_config() {
+            // Put the previous bytes back so a rejected value never leaves a
+            // file that stops the next `serve` from starting.
+            let restored = match &previous {
+                Some(text) => std::fs::write(&path, text),
+                None => std::fs::remove_file(&path),
+            };
+            if let Err(re) = restored {
+                return Err(CommandError::internal(
+                    "restoring the override file after a rejected value",
+                    re,
+                ));
+            }
+            let _ = app_config::reload_config();
             return Err(CommandError::InvalidInput(format!(
-                "the override was written to {} but the config no longer loads ({e}); fix or delete that file",
-                path.display()
+                "{} = {:?} was rejected and not saved: {e}",
+                input.key, input.value
             )));
         }
         Ok(ConfigSetOutput {

@@ -47,6 +47,12 @@ pub(super) async fn run_idempotent(
         )
     };
 
+    // Authorize before the store: a replay never reaches `registry.call`, so a
+    // key without `services:execute` could otherwise read a cached write made
+    // by another key of the same owner.
+    st.registry
+        .authorize(Surface::Api, name, cx)
+        .map_err(|e| fail(e.into()))?;
     let key = validate_key(headers.get("idempotency-key").and_then(|v| v.to_str().ok()))
         .map_err(unprocessable)?;
     let store = IdempotencyStore::new(cx.db().map_err(|e| fail(e.into()))?);

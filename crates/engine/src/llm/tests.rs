@@ -246,3 +246,42 @@ async fn fake_llm_scripts_and_records() {
     );
     assert_eq!(fake.requests().len(), 3);
 }
+
+#[tokio::test]
+async fn non_json_error_bodies_keep_the_status_and_are_retried() {
+    let hits = Arc::new(Mutex::new(0u32));
+    let h = hits.clone();
+    let app = Router::new().route(
+        "/{*path}",
+        post(move || {
+            let h = h.clone();
+            async move {
+                let mut n = h.lock().unwrap();
+                *n += 1;
+                if *n == 1 {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "<html>bad gateway</html>".to_string(),
+                    )
+                } else {
+                    (StatusCode::OK, chat_ok("ok").1.to_string())
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let llm = LlmClient::new("openai/gpt-x")
+        .with_key(Provider::OpenAi, "k")
+        .with_base_url(Provider::OpenAi, format!("http://{addr}"))
+        .with_retry(quick_retry(2));
+    assert_eq!(llm.complete(LlmRequest::new("q")).await.unwrap().text, "ok");
+    assert_eq!(*hits.lock().unwrap(), 2);
+}
+
+#[test]
+fn refusal_category_is_not_echoed_to_the_caller() {
+    let ce: crate::CommandError = LlmError::Refusal(Some("cyber".into())).into();
+    assert!(!ce.to_string().contains("cyber"), "{ce}");
+}

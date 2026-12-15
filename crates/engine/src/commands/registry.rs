@@ -101,6 +101,19 @@ impl CommandRegistry {
             .ok_or_else(|| CommandError::NotFound(format!("unknown command: {name}")))
     }
 
+    /// Check that `name` is visible on `surface` and that the caller's scopes
+    /// allow it, without running it. Transports that can answer without
+    /// calling (an idempotent replay) must check this first.
+    pub fn authorize(
+        &self,
+        surface: Surface,
+        name: &str,
+        cx: &Ctx<'_>,
+    ) -> Result<(), CommandError> {
+        let entry = self.entry(surface, name)?;
+        crate::auth::authorize(cx.identity.as_ref(), &entry.schema)
+    }
+
     /// Look up, check exposure and scopes, deserialize `args`, run, and
     /// serialize the typed `Output`. Every transport goes through here, so the
     /// visibility and auth rules ([`crate::auth::authorize`]) are enforced once.
@@ -111,9 +124,8 @@ impl CommandRegistry {
         args: Value,
         cx: &Ctx<'_>,
     ) -> Result<Value, CommandError> {
-        let entry = self.entry(surface, name)?;
-        crate::auth::authorize(cx.identity.as_ref(), &entry.schema)?;
-        entry.cmd.run_json(args, cx).await
+        self.authorize(surface, name, cx)?;
+        self.entry(surface, name)?.cmd.run_json(args, cx).await
     }
 }
 

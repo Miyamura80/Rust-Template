@@ -7,7 +7,9 @@
 //! are cargo features (`cli`, `http-api`, `mcp`) so `appctl init` can prune a
 //! surface and still leave a compiling project.
 
-#[cfg(feature = "cli")]
+// `call` is also the operator entry point for CLI-only commands such as
+// `api_key_create`, so a server-only build keeps it.
+#[cfg(any(feature = "cli", feature = "http-api"))]
 mod call;
 #[cfg(feature = "http-api")]
 mod http;
@@ -45,7 +47,7 @@ enum Commands {
     Mcp,
 
     /// List the commands available on the CLI.
-    #[cfg(feature = "cli")]
+    #[cfg(any(feature = "cli", feature = "http-api"))]
     List {
         /// Output JSON schemas instead of a table.
         #[arg(long)]
@@ -53,7 +55,7 @@ enum Commands {
     },
 
     /// Invoke a command by name with JSON args; prints its output as JSON.
-    #[cfg(feature = "cli")]
+    #[cfg(any(feature = "cli", feature = "http-api"))]
     Call {
         /// Command name (see `appctl list`).
         cmd: String,
@@ -110,7 +112,7 @@ async fn connect(cfg: &app_config::AppConfig, strict: bool) -> engine::AppContex
 }
 
 /// Capabilities for one-shot CLI calls and stdio MCP: best effort, never exits.
-#[cfg(any(feature = "cli", feature = "mcp"))]
+#[cfg(any(feature = "cli", feature = "http-api", feature = "mcp"))]
 pub(crate) async fn load_caps_lenient() -> engine::AppContext {
     match app_config::try_get_config() {
         Ok(cfg) => connect(cfg, false).await,
@@ -178,9 +180,9 @@ async fn main() {
             }
         }
         Commands::Mcp => mcp::run().await,
-        #[cfg(feature = "cli")]
+        #[cfg(any(feature = "cli", feature = "http-api"))]
         Commands::List { json } => call::cmd_list(&CommandRegistry::new(), json),
-        #[cfg(feature = "cli")]
+        #[cfg(any(feature = "cli", feature = "http-api"))]
         Commands::Call { cmd, args, timeout } => {
             let caps = load_caps_lenient().await;
             call::cmd_call(&caps, &CommandRegistry::new(), &cmd, &args, timeout).await

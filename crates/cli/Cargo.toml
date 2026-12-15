@@ -14,7 +14,8 @@ path = "src/main.rs"
 # by dropping its feature from this `default` list (via toml_edit), so a
 # `cli-only` or `server-only` project compiles without the code it doesn't use.
 default = ["cli", "http-api", "mcp"]
-# CLI subcommands (list / call).
+# CLI subcommands (list / call). `http-api` keeps them too: `appctl call` is how
+# an operator mints API keys (`api_key_create` is CLI-only) in a server build.
 cli = []
 # The axum HTTP API (`appctl serve`) and its tower middleware stack.
 http-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:sqlx"]

@@ -6,7 +6,9 @@ use axum::http::Request;
 use axum::response::Response;
 use engine::auth::{ApiKeyStore, NewKey};
 use engine::{AppContext, CommandRegistry, Db};
-use serde_json::{json, Value};
+#[cfg(feature = "mcp")]
+use serde_json::json;
+use serde_json::Value;
 use tower::ServiceExt;
 
 /// An auth-enabled app plus one key per scope template.
@@ -261,4 +263,50 @@ async fn mcp_requires_a_key_and_enforces_scopes() {
             .unwrap();
         assert_eq!(notes.len(), n, "{body}");
     }
+}
+
+/// A replay never runs the command, so it must still check scopes: a
+/// read-only key of the same owner must not read a cached write.
+#[tokio::test]
+async fn idempotent_replay_rechecks_scope() {
+    let db = Db::in_memory().await.unwrap();
+    let store = ApiKeyStore::new(&db);
+    let mut keys = Vec::new();
+    for scope in ["standard", "read_only"] {
+        let scopes = engine::auth::validate_scopes(&[scope.to_string()]).unwrap();
+        let (raw, _) = store
+            .create(NewKey {
+                user_id: "alice",
+                name: scope,
+                scopes: Some(scopes),
+                expires_in_days: None,
+            })
+            .await
+            .unwrap();
+        keys.push(raw);
+    }
+    let app = build_app(
+        AppState {
+            caps: Arc::new(AppContext::default().with_db(db)),
+            registry: Arc::new(CommandRegistry::new()),
+            auth_required: true,
+        },
+        &ServeSettings::default(),
+    );
+    let call = |key: &str| {
+        let mut r = req(
+            "POST",
+            "/api/v1/commands/note_create",
+            Some(key),
+            Some(serde_json::from_str(r#"{"body":"secret"}"#).unwrap()),
+        );
+        r.headers_mut()
+            .insert("idempotency-key", "replay-scope-0001".parse().unwrap());
+        r
+    };
+    let first = app.clone().oneshot(call(&keys[0])).await.unwrap();
+    assert_eq!(first.status(), 200);
+    let replay = app.oneshot(call(&keys[1])).await.unwrap();
+    assert_eq!(replay.status(), 403);
+    assert!(replay.headers().get("idempotent-replayed").is_none());
 }

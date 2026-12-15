@@ -141,9 +141,14 @@ Prefix variables with `APP__` to override YAML settings (e.g.,
 
 The `Dockerfile` runs `appctl serve` as an unprivileged user with
 `APP__DEV_ENV=prod` (auth on) and SQLite on a volume. For more than one
-replica, set `APP__DATABASE__URL` to Postgres. Add your public hostname to
+replica, set `APP__DATABASE__URL` to Postgres. Handshake-era MCP sessions
+(protocol 2025-11-25 and earlier) live in the replica's memory, so route `/mcp`
+with sticky sessions (affinity on the `Mcp-Session-Id` header); stateless
+2026-07-28 requests need no affinity. Add your public hostname to
 `APP__MCP__ALLOWED_HOSTS` (the `/mcp` DNS-rebinding guard rejects unknown
 `Host` headers).
+In a server-only build, mint keys with
+`docker exec <container> appctl call api_key_create --args '{"user_id":"me"}'`.
 
 ## Agent Skills
 
