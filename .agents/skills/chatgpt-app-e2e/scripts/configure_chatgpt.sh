@@ -67,7 +67,7 @@ mv -f "$tmp_catalog" "$catalog" || { echo "FATAL: writing $catalog"; exit 1; }
 # the URL. If CODEX_HOME was overridden to a home holding a config this harness
 # did not write (e.g. a real ~/.codex), keep a one-time backup first.
 cfg="$CODEX_HOME/config.toml"
-marker="# written by chatgpt-app-e2e configure_chatgpt.sh"
+marker="$CONFIG_MARKER"
 # The original entry is MOVED aside (a symlink stays a symlink, its target is
 # never written), and the new config is written to a temp file and renamed over
 # the path, so a link at $cfg is replaced rather than followed. down.sh moves

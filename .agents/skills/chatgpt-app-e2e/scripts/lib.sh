@@ -76,7 +76,10 @@ fi
 # can't see directly); setup.sh installs it into $E2E_HOME.
 : "${WS_MODULE:=$E2E_HOME/node_modules/ws/index.js}"
 
-export SCRIPT_DIR E2E_HOME REPO CHATGPT_INSTALL CHATGPT_DIR CHATGPT_BIN CODEX_BIN CODEX_HOME CHATGPT_PROFILE \
+# First line of every config.toml configure_chatgpt.sh writes; down.sh only
+# replaces a config that carries it.
+CONFIG_MARKER="# written by chatgpt-app-e2e configure_chatgpt.sh"
+export CONFIG_MARKER SCRIPT_DIR E2E_HOME REPO CHATGPT_INSTALL CHATGPT_DIR CHATGPT_BIN CODEX_BIN CODEX_HOME CHATGPT_PROFILE \
        SCENARIO_DIR CARGO_TARGET_DIR APPCTL E2E_DB E2E_DB_URL E2E_USER_ID API_KEY_FILE MCP_SERVER_NAME \
        CDP_PORT SRV_PORT SRV_URL MCP_URL PLAYWRIGHT WS_MODULE
 
