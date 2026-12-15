@@ -195,18 +195,18 @@ impl Command for ConfigSet {
                 input.key
             )));
         }
-        // One writer at a time: a rejected value restores the file it read, so
-        // an interleaved set could otherwise be rolled back with it.
+        // One writer at a time in this process, so two sets cannot both read
+        // the same base file and drop each other's key.
         let _guard = CONFIG_SET_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = app_config::local_override_path();
-        let previous = match std::fs::read_to_string(&path) {
+        let current = match std::fs::read_to_string(&path) {
             Ok(text) => Some(text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(CommandError::internal("reading the override file", e)),
         };
-        let mut doc: Value = match previous.as_deref() {
+        let mut doc: Value = match current.as_deref() {
             Some(text) if !text.trim().is_empty() => serde_saphyr::from_str(text).map_err(|e| {
                 CommandError::internal("the local override file is not valid YAML", e)
             })?,
@@ -219,27 +219,27 @@ impl Command for ConfigSet {
         set_path(&mut doc, &parts, coerced.clone());
         let yaml = serde_saphyr::to_string(&doc)
             .map_err(|e| CommandError::internal("serializing the override file", e))?;
-        std::fs::write(&path, yaml)
-            .map_err(|e| CommandError::internal("writing the override file", e))?;
-        if let Err(e) = app_config::reload_config() {
-            // Put the previous bytes back so a rejected value never leaves a
-            // file that stops the next `serve` from starting.
-            let restored = match &previous {
-                Some(text) => std::fs::write(&path, text),
-                None => std::fs::remove_file(&path),
-            };
-            if let Err(re) = restored {
-                return Err(CommandError::internal(
-                    "restoring the override file after a rejected value",
-                    re,
-                ));
-            }
-            let _ = app_config::reload_config();
+        // Validate a candidate next to the live file, then rename it into
+        // place: other processes only ever see the old or the new valid file.
+        let candidate = path.with_file_name(format!(
+            ".global_config.{}.candidate.yaml",
+            std::process::id()
+        ));
+        std::fs::write(&candidate, yaml)
+            .map_err(|e| CommandError::internal("writing the candidate override file", e))?;
+        if let Err(e) = app_config::validate_local_override(&candidate) {
+            let _ = std::fs::remove_file(&candidate);
             return Err(CommandError::InvalidInput(format!(
                 "{} = {:?} was rejected and not saved: {e}",
                 input.key, input.value
             )));
         }
+        if let Err(e) = std::fs::rename(&candidate, &path) {
+            let _ = std::fs::remove_file(&candidate);
+            return Err(CommandError::internal("replacing the override file", e));
+        }
+        app_config::reload_config()
+            .map_err(|e| CommandError::internal("reloading the saved configuration", e))?;
         Ok(ConfigSetOutput {
             key: input.key,
             coerced_value: coerced,
