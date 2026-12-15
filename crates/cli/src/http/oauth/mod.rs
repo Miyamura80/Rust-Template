@@ -123,12 +123,28 @@ impl ResourceServer {
         let uri = check_url("oauth.resource", &resource)?;
         let scheme = uri.scheme_str().unwrap_or("https");
         let authority = uri.authority().map(|a| a.as_str()).unwrap_or_default();
-        let path = uri.path().trim_end_matches('/');
-        // RFC 9728 section 3.1: insert the well-known segment between host and path.
+        // RFC 9728 section 3.1: insert the well-known segment between host and
+        // path. Only a bare `/` path is dropped; a trailing slash on a longer
+        // path is part of the identifier, so it stays.
+        let path = match uri.path() {
+            "/" => "",
+            p => p,
+        };
         let metadata_url = format!("{scheme}://{authority}{WELL_KNOWN}{path}");
         let mut metadata_paths = vec![format!("{WELL_KNOWN}{path}")];
         if !path.is_empty() {
             metadata_paths.push(WELL_KNOWN.to_owned());
+        }
+        // A scope_map target outside the template scopes (e.g. `*`) would
+        // grant more than the two documented permissions.
+        if let Some((from, to)) = cfg
+            .scope_map
+            .iter()
+            .find(|(_, to)| ![SERVICES_READ, SERVICES_EXECUTE].contains(&to.as_str()))
+        {
+            return Err(format!(
+                "oauth.scope_map: {from:?} maps to {to:?}; targets must be {SERVICES_READ} or {SERVICES_EXECUTE}"
+            ));
         }
         let servers = if cfg.authorization_servers.is_empty() {
             vec![issuer.clone()]

@@ -61,6 +61,19 @@ fn metadata_document_and_locations() {
     assert_eq!(
         r.metadata_paths(),
         [
+            "/.well-known/oauth-protected-resource/mcp/",
+            "/.well-known/oauth-protected-resource"
+        ]
+    );
+    // RFC 9728: the trailing slash of a non-root path stays in the location.
+    assert_eq!(
+        r.challenge_401(None),
+        "Bearer resource_metadata=\"https://api.example.com/.well-known/oauth-protected-resource/mcp/\", scope=\"services:read\""
+    );
+    let bare = rs(&cfg("https://api.example.com/mcp"));
+    assert_eq!(
+        bare.metadata_paths(),
+        [
             "/.well-known/oauth-protected-resource/mcp",
             "/.well-known/oauth-protected-resource"
         ]
@@ -142,6 +155,11 @@ fn challenges_name_the_authorization_servers_scopes() {
         first.to_str().unwrap().contains("scope=\"mcp:read\""),
         "{first:?}"
     );
+    let read = r.challenge_403("services:read", "x");
+    assert!(
+        read.to_str().unwrap().contains("scope=\"mcp:read\""),
+        "{read:?}"
+    );
     let step_up = r.challenge_403("services:execute", "x");
     // The advertised mapping wins over the alphabetically first one.
     assert!(
@@ -189,4 +207,16 @@ fn a_plain_http_jwks_url_is_refused() {
     // A query is fine on a fetch endpoint.
     c.jwks_url = Some("https://auth.example.com/jwks?appid=mcp".into());
     assert!(ResourceServer::from_config(&c).is_ok());
+}
+
+#[test]
+fn scope_map_targets_must_be_template_scopes() {
+    for bad in ["*", "services:*", "admin", ""] {
+        let mut c = cfg("https://api.example.com/mcp");
+        c.scope_map.insert("mcp:all".into(), bad.into());
+        let err = ResourceServer::with_jwks(&c, JwkSet { keys: vec![] })
+            .err()
+            .unwrap_or_else(|| panic!("{bad:?} was accepted"));
+        assert!(err.contains("oauth.scope_map"), "{err}");
+    }
 }
