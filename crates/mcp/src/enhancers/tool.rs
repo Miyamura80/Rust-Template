@@ -268,7 +268,9 @@ impl EnhancedTool {
     where
         T: ElicitationSafe + DeserializeOwned,
     {
-        let ran_mutating = self.schema.mutating && matches!(self.state, CallState::Done(_));
+        // Attempted counts, not just succeeded: a failed mutating call may
+        // still have claimed the flow, so no further round could resume.
+        let ran_mutating = self.schema.mutating && !matches!(self.state, CallState::NotCalled);
         match &mut self.channel {
             Channel::None => Err(CommandError::Internal(
                 "this client cannot be asked for input".into(),
@@ -281,6 +283,12 @@ impl EnhancedTool {
                 Err(e) => Err(CommandError::internal("elicitation", e)),
             },
             Channel::Rounds(r) => {
+                if ran_mutating {
+                    return Err(CommandError::internal(
+                        "elicitation",
+                        "an enhancer asked for input after its mutating command ran",
+                    ));
+                }
                 let key = format!("q{}", r.asked);
                 r.asked += 1;
                 if let Some(answer) = r.answers.get(&key) {
@@ -291,12 +299,6 @@ impl EnhancedTool {
                             r.answers.remove(&key);
                         }
                     }
-                }
-                if ran_mutating {
-                    return Err(CommandError::internal(
-                        "elicitation",
-                        "an enhancer asked for input after its mutating command ran",
-                    ));
                 }
                 if r.pending.is_none() {
                     if r.round >= MAX_ROUNDS {

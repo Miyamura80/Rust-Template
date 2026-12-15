@@ -86,10 +86,21 @@ pub struct McpServer {
 
 impl McpServer {
     pub fn new(caps: Arc<AppContext>, registry: Arc<CommandRegistry>, options: McpOptions) -> Self {
-        let mrtr = Mrtr::new(
-            options.request_state_key.as_deref(),
-            options.request_state_ttl,
-        );
+        // A shared key lets any replica open a state, but without a database
+        // the single-use record is per process: the same final retry could
+        // then run a mutating command once on each replica. So a shared key
+        // needs the database; without one, keep states process-local.
+        let key = match (&options.request_state_key, caps.db()) {
+            (Some(_), None) => {
+                tracing::error!(
+                    "mcp request_state_key needs a database for single-use confirmations; \
+                     using a per-process key instead"
+                );
+                None
+            }
+            (key, _) => key.as_deref(),
+        };
+        let mrtr = Mrtr::new(key, options.request_state_ttl);
         Self {
             caps,
             registry,
@@ -112,6 +123,12 @@ impl McpServer {
         responses: Option<rmcp::model::InputResponses>,
     ) -> Result<Channel, McpError> {
         if !enhancers::uses_rounds(context) {
+            // A state only means something in rounds. Echoing one under an
+            // older protocol must not turn a pending (or declined) question
+            // into a headless run.
+            if request_state.is_some() {
+                return Err(McpError::invalid_params(BAD_STATE, None));
+            }
             return Ok(enhancers::in_band_channel(context));
         }
         let binding = mrtr::binding(subject, tool, args);

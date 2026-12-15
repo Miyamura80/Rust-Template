@@ -249,7 +249,12 @@ async fn mutating_command_runs_exactly_once_across_replayed_retries() {
     assert_eq!(deleted, 1, "{results:?}");
     // The others were stopped by the single-use claim (CONFLICT), not by the
     // command finding nothing to delete (NOT_FOUND): it never ran again.
-    for r in results.iter().filter(|r| r["result"]["isError"] == true) {
+    let losers: Vec<_> = results
+        .iter()
+        .filter(|r| r["result"]["isError"] == true)
+        .collect();
+    assert_eq!(losers.len(), 2, "{results:?}");
+    for r in losers {
         let text = r.to_string();
         assert!(text.contains("CONFLICT"), "{text}");
         assert!(!text.contains("NOT_FOUND"), "{text}");
@@ -395,6 +400,27 @@ async fn handshake_session_over_http_still_cannot_be_asked() {
     )
     .await;
     let id = create_note(&app, "alice").await;
+
+    // A 2026-07-28 state replayed inside this handshake session (with a
+    // decline) is rejected, not run headless.
+    let (key, state) = ask_delete(&app, "alice", &id).await;
+    let resp = send(
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {
+                "name": "note_delete", "arguments": { "id": id },
+                "requestState": state,
+                "inputResponses": { key: { "action": "decline" } }
+            }
+        }),
+        Some(session.clone()),
+    )
+    .await;
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(text.contains("\"error\""), "{text}");
+    assert_eq!(notes_left(&app, "alice").await, 1);
+
     let resp = send(
         json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",

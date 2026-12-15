@@ -48,10 +48,11 @@ hostname.
 An `Enhancer` (`crates/mcp/src/enhancers/`) wraps one tool on MCP only:
 
 - `tool.call()` runs the headless command once and caches the result.
-- `tool.elicit::<T>()` asks the user when `tool.can_elicit()`: the client
-  declared form elicitation, and the request is either 2026-07-28 (any
-  transport, see below) or part of a handshake-era session with a back-channel
-  (stdio). Handshake-era sessions over HTTP cannot be asked.
+- `tool.elicit::<T>()` asks the user when `tool.can_elicit()`: either the
+  request is 2026-07-28 (any transport, see below) and the client declared
+  form elicitation, or it is part of a handshake-era session with a
+  back-channel (stdio) and the client declared any `elicitation` capability.
+  Handshake-era sessions over HTTP cannot be asked.
 - `tool.send_app(uri)` attaches a `ui://` MCP App when `tool.can_show_app()`.
 
 If an enhancer fails, the server falls back to the headless result. It never
@@ -100,8 +101,10 @@ pattern (SEP-2322) instead, which needs no back-channel, so it works on `/mcp`:
   error rather than a headless run.
 - `McpOptions::request_state_key` sets the HMAC key (32+ bytes). Unset, each
   process uses a random key, so a pending question does not survive a restart
-  and cannot be answered on another replica. `appctl` does not configure it
-  yet.
+  and cannot be answered on another replica. A shared key needs a database:
+  without one the single-use record is per process, so the server logs an
+  error and falls back to a per-process key. `appctl` does not configure it
+  yet. A `requestState` sent with an older protocol version is rejected.
 
 For a host that misbehaves, `mcp.disable_enhancers` serves every tool headless
 and `mcp.disable_apps` keeps enhancers but attaches no apps (env:

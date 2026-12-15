@@ -170,6 +170,12 @@ impl Mrtr {
         flow_exp: i64,
         args: &Value,
     ) -> Result<(), CommandError> {
+        // The state was valid when opened; the flow may have ended since.
+        if flow_exp <= engine::db::now_ms() {
+            return Err(CommandError::Conflict(
+                "this confirmation has expired; call the tool again".into(),
+            ));
+        }
         let fresh = match caps.db() {
             Some(db) => {
                 let route = format!("mcp/mrtr/{tool}");
