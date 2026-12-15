@@ -9,7 +9,7 @@
 //
 //   node mcp_probe.mjs assert <scenario.json>   # exit 0 PASS / 1 FAIL
 //   node mcp_probe.mjs calls <session.jsonl>    # print the calls/results of a rollout
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -131,8 +131,31 @@ async function rpc(method, params, name) {
 	return msg.result;
 }
 
-const titleOf = (html) =>
-	/<title>([^<]*)<\/title>/i.exec(html || "")?.[1]?.trim() ?? null;
+// Compare as document.title would read it: entities decoded, whitespace
+// collapsed.
+const ENTITIES = {
+	amp: "&",
+	lt: "<",
+	gt: ">",
+	quot: '"',
+	apos: "'",
+	nbsp: " ",
+};
+const titleOf = (html) => {
+	const raw = /<title>([^<]*)<\/title>/i.exec(html || "")?.[1];
+	if (raw == null) return null;
+	return raw
+		.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+			if (e[0] !== "#") return ENTITIES[e.toLowerCase()] ?? m;
+			const n =
+				e[1] === "x" || e[1] === "X"
+					? parseInt(e.slice(2), 16)
+					: Number(e.slice(1));
+			return String.fromCodePoint(n);
+		})
+		.replace(/\s+/g, " ")
+		.trim();
+};
 
 // The iframe must be the app at sc.app_uri: the tool under test declares that
 // URI on /mcp, and the frame's title is the title of the HTML served there.
@@ -251,7 +274,10 @@ async function assertScenario(scenarioPath) {
 }
 
 // Run as a script only, so the checks can be imported on their own.
-const main = import.meta.url === pathToFileURL(process.argv[1] || "").href;
+// argv[1] may be a symlink; import.meta.url is always the real path.
+const main =
+	!!process.argv[1] &&
+	import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
 const [cmd, arg] = main ? process.argv.slice(2) : [];
 if (!main) {
 	/* imported */

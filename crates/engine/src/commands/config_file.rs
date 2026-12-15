@@ -53,14 +53,27 @@ pub(super) fn write_private(
                 }
             }
         }
-        // `mode` is filtered by the umask; set it explicitly as well.
-        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        f.write_all(bytes)
+        // `mode` is filtered by the umask; set it explicitly as well. Sync
+        // before the caller's rename, so a crash cannot leave the live
+        // override empty or cut short.
+        let written = f
+            .set_permissions(std::fs::Permissions::from_mode(mode))
+            .and_then(|()| f.write_all(bytes))
+            .and_then(|()| f.sync_all());
+        if written.is_err() {
+            let _ = std::fs::remove_file(candidate);
+        }
+        written
     }
     #[cfg(not(unix))]
     {
         let _ = live;
-        opts.open(candidate)?.write_all(bytes)
+        let mut f = opts.open(candidate)?;
+        let written = f.write_all(bytes).and_then(|()| f.sync_all());
+        if written.is_err() {
+            let _ = std::fs::remove_file(candidate);
+        }
+        written
     }
 }
 
@@ -104,20 +117,66 @@ pub(super) async fn lock_override(
     }
 }
 
-/// Open the lock file read-only (an advisory lock needs no write access),
-/// creating it empty and world-readable when missing, owned like the override
-/// file `live` where possible. Whoever runs `config_set` first (root, say),
-/// the override's owner can still take the lock afterwards.
+/// Open the lock file, creating it empty and world-readable when missing,
+/// owned like the override file `live` where possible. Whoever runs
+/// `config_set` first (root, say), the override's owner can still take the
+/// lock afterwards.
+///
+/// It is opened for writing where allowed (NFS refuses an exclusive `flock`
+/// on a read-only descriptor) and read-only otherwise (enough on local
+/// filesystems). Opening never follows a symlink, creating never reuses a
+/// path someone else made, and permissions and owner are only ever changed
+/// on a file this call just created, through its own descriptor: a symlink
+/// or hard link planted in the directory cannot redirect them.
 fn open_lock_file(
     lock_path: &std::path::Path,
     live: &std::path::Path,
 ) -> std::io::Result<std::fs::File> {
-    match std::fs::File::open(lock_path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        other => return other,
+    // Two tries: a racing `config_set` may create the file between ours.
+    for _ in 0..2 {
+        match open_existing(lock_path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            other => return other,
+        }
+        match create_lock_file(lock_path, live) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            other => return other,
+        }
     }
+    open_existing(lock_path)
+}
+
+fn open_existing(lock_path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let open = |write: bool| {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(write);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        opts.open(lock_path)
+    };
+    let f = match open(true) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => open(false)?,
+        other => other?,
+    };
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "the config lock path is not a regular file",
+        ));
+    }
+    Ok(f)
+}
+
+fn create_lock_file(
+    lock_path: &std::path::Path,
+    live: &std::path::Path,
+) -> std::io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(false);
+    // create_new is O_CREAT|O_EXCL: it fails on any existing path, symlinks
+    // included, so the file below is always the one just made.
+    opts.read(true).write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -130,14 +189,13 @@ fn open_lock_file(
             // lets any user open it for the lock.
             let _ = std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid()));
         }
-        drop(f);
+        Ok(f)
     }
     #[cfg(not(unix))]
     {
         let _ = live;
-        drop(opts.open(lock_path)?);
+        opts.open(lock_path)
     }
-    std::fs::File::open(lock_path)
 }
 
 #[cfg(test)]
@@ -184,6 +242,23 @@ mod lock_tests {
         .await;
         assert!(waited.is_err(), "the timeout cancelled the wait");
         drop(held);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlinked_lock_path_is_refused_and_its_target_untouched() {
+        // Someone who can write the directory plants a symlink where the lock
+        // goes: config_set must not open, chmod or chown what it points to.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join(".global_config.yaml");
+        let secret = dir.path().join("secret");
+        std::fs::write(&secret, "s").unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&secret, dir.path().join(".global_config.lock")).unwrap();
+        assert!(lock_override(&live, Duration::ZERO).await.is_err());
+        let mode = std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[cfg(unix)]

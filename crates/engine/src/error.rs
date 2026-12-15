@@ -90,9 +90,9 @@ impl CommandError {
         }
     }
 
-    /// True when the error blames the request (bad input, unknown target,
-    /// missing auth) rather than the server, so re-running the same request
-    /// would fail the same way. Says nothing about side effects: use
+    /// True when re-running the same request would fail the same way: bad
+    /// input, unknown target, missing auth, or a dependency that is not
+    /// configured. Says nothing about side effects: use
     /// `Command::validate` to reject input before anything happens.
     pub fn is_client_error(&self) -> bool {
         matches!(
