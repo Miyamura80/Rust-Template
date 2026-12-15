@@ -313,6 +313,7 @@ test_apps_e2e: ## Drive the real ChatGPT desktop app against appctl serve's /mcp
 		echo "$(YELLOW)   (needs persistent.oaistatic.com + openrouter.ai reachable; ~500 MB)$(RESET)"; exit 1; }
 	@test -n "$$OPENROUTER_API_KEY" || { echo "$(RED)OPENROUTER_API_KEY is not set (the app's agent runs on OpenRouter)$(RESET)"; exit 1; }
 	@echo "$(YELLOW)🤖 Running ChatGPT-app MCP App e2e (real desktop host)...$(RESET)"
-	@bash $(APPS_E2E)/up.sh && bash $(APPS_E2E)/run_all.sh; rc=$$?; bash $(APPS_E2E)/down.sh >/dev/null; \
+	@trap 'bash $(APPS_E2E)/down.sh >/dev/null' EXIT; trap 'exit 130' INT TERM; \
+		bash $(APPS_E2E)/up.sh && bash $(APPS_E2E)/run_all.sh; rc=$$?; \
 		if [ $$rc -eq 0 ]; then echo "$(GREEN)✅ MCP App e2e passed.$(RESET)"; \
-		else echo "$(RED)❌ MCP App e2e failed (see $$HOME/chatgpt-e2e/test_*.out)$(RESET)"; fi; exit $$rc
+		else echo "$(RED)❌ MCP App e2e failed (see $${E2E_HOME:-$$HOME/chatgpt-e2e}/test_*.out)$(RESET)"; fi; exit $$rc

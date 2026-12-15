@@ -38,18 +38,15 @@ fn nondeterministic_chatgpt_app_renders_and_round_trips_the_notes_app() {
         eprintln!("skipped: set RUN_APPS_E2E=1 to drive the real ChatGPT app");
         return;
     }
-    // setup.sh's two install modes (lib.sh's CHATGPT_INSTALL).
-    let home = std::env::var("E2E_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("chatgpt-e2e")
-        });
-    let installed = [
-        home.join("app/usr/lib/chatgpt/ChatGPT"),
-        PathBuf::from("/usr/lib/chatgpt/ChatGPT"),
-    ]
-    .iter()
-    .any(|p| p.exists());
+    // Ask lib.sh where the app is, so CHATGPT_DIR / CHATGPT_BIN / CHATGPT_INSTALL
+    // overrides resolve exactly as setup.sh and up.sh resolve them.
+    let installed = Command::new("bash")
+        .arg("-c")
+        .arg(r#"source "$1/lib.sh" >/dev/null && test -x "$CHATGPT_BIN""#)
+        .arg("bash")
+        .arg(harness())
+        .status()
+        .is_ok_and(|s| s.success());
     assert!(
         installed,
         "ChatGPT app not installed; run {}/setup.sh first",

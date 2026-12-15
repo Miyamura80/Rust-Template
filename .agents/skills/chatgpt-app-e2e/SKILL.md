@@ -150,8 +150,9 @@ A scenario is JSON in `scripts/scenarios/<name>.json`:
   `tools_not_called` fails the run if the **model** called a tool whose effect the
   iframe is supposed to cause; `app_rendered` + `dom_contains` from the rendered
   frame; `dom_absent` (default `["MCP error"]`) must not appear.
-- `interact` (optional): `fill` / `check` / `click` (by `selector` or `text`)
-  inside the app frame, then `expect_dom_contains`, `expect_selectors` and
+- `interact` (optional), inside the app frame: `fill` (`{selector, value}`),
+  `check` (`{selector}`) and `click` (`{selector}` or `{text}`; text matching is
+  for `click` only), then `expect_dom_contains`, `expect_selectors` and
   `expect_dom_absent` must all hold on the re-rendered DOM.
 - `{{run}}` anywhere in the scenario becomes a token unique to the drive, so text
   the iframe writes cannot already be on screen from an earlier run.

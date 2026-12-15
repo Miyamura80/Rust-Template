@@ -50,10 +50,27 @@ export function sessionEvents(file) {
 		} else if (
 			["function_call_output", "custom_tool_call_output"].includes(p.type)
 		) {
-			rows.push({ event: "result", tool, ok: true });
+			rows.push({ event: "result", tool, ok: !outputIsError(p.output) });
 		}
 	}
 	return rows;
+}
+
+// A function_call_output carries the tool result as a string (often JSON) or an
+// object; an MCP error (isError: true) or a failed call (success: false) must not
+// count as a round-trip.
+function outputIsError(out) {
+	let o = out;
+	if (typeof o === "string") {
+		try {
+			o = JSON.parse(o);
+		} catch {
+			return false;
+		}
+	}
+	if (!o || typeof o !== "object") return false;
+	if (o.isError === true || o.success === false || "Err" in o) return true;
+	return typeof o.content === "string" ? outputIsError(o.content) : false;
 }
 
 function assertScenario(scenarioPath) {

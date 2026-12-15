@@ -7,7 +7,9 @@
 # reuses them from the same $E2E_HOME.
 set -u
 source "$(dirname "$0")/lib.sh"
-pids="$(harness_pids)"
+# Never this teardown shell or its ancestors (they can carry E2E_TAG too).
+self_and_ancestors(){ local p=$$; while [ "${p:-0}" -gt 1 ]; do echo "$p"; p="$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)"; done; }
+pids="$(harness_pids | grep -vxF -f <(self_and_ancestors) || true)"
 [ -n "$pids" ] && kill -9 $pids 2>/dev/null
 log "stopped test services (appctl serve/ChatGPT app/xvfb)"
 if [ -e "$CODEX_HOME/config.toml.pre-e2e" ] || [ -L "$CODEX_HOME/config.toml.pre-e2e" ]; then

@@ -27,7 +27,8 @@ catalog="$CODEX_HOME/openrouter_models.json"
 # The catalog is a JSON object embedded in the codex binary: find the "models"
 # array that precedes the first "shell_type" key, then cut the object out by
 # brace matching (strings and escapes respected).
-node - "$CODEX_BIN" "$catalog" "$OPENROUTER_MODEL" <<'JS'
+rm -f "$catalog" # never reuse a stale catalog if extraction fails below
+node - "$CODEX_BIN" "$catalog" "$OPENROUTER_MODEL" <<'JS' || { echo "FATAL: model catalog extraction from $CODEX_BIN failed"; exit 1; }
 const fs = require("node:fs");
 const [binary, out, slug] = process.argv.slice(2);
 const blob = fs.readFileSync(binary);

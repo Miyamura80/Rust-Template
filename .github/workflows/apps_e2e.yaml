@@ -12,14 +12,22 @@ on:
   schedule:
     - cron: "17 6 * * 1" # Mondays 06:17 UTC
 
+permissions:
+  contents: read
+
 jobs:
   apps_e2e:
+    # OPENROUTER_API_KEY is only exposed to the default branch's code: a manual
+    # dispatch of any other ref is skipped, never run with the secret.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       CHATGPT_INSTALL: apt
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-15
@@ -41,11 +49,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb
-          npm install -g playwright@1
+          npm install -g playwright@1.63.0
 
-      - name: Install the ChatGPT desktop app (official .deb)
-        # apt mode (job env): the runner lacks the app's runtime libraries, which
-        # apt pulls in as the .deb's Depends.
+      - name: Install the ChatGPT desktop app (OpenAI's signed apt repository)
+        # apt mode (job env): installs `chatgpt` from OpenAI's apt repository with
+        # its signing key pinned in setup.sh, so apt verifies the package; the
+        # runner's missing runtime libraries come in as its Depends.
         run: bash .agents/skills/chatgpt-app-e2e/scripts/setup.sh
 
       - name: Run MCP App e2e scenarios (guarded cargo test)

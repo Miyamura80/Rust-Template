@@ -134,11 +134,15 @@ const turnDone = (f) =>
 // chrome, which can also contain words like "Settings") and require ALL expected
 // texts - which uniquely identifies the app, not the host UI. Sandboxed
 // cross-origin iframes are still readable via Playwright over CDP.
-async function findAppFrame() {
+// `stale` holds frames that existed before this run's prompt: a relaunched app can
+// restore the previous scenario's conversation, whose widget shows the same seed
+// texts with ids the reseed already deleted, so it must never be graded or driven.
+async function findAppFrame(stale = new Set()) {
 	for (const win of allPages()) {
 		const main = win.mainFrame();
 		for (const frame of win.frames()) {
 			if (frame === main) continue; // the host's own renderer, not the app iframe
+			if (stale.has(frame)) continue;
 			try {
 				const txt = await frame.locator("body").textContent({ timeout: 1500 });
 				if (txt && want.length && want.every((w) => txt.includes(w)))
@@ -286,6 +290,7 @@ try {
 		);
 
 	before = new Set(sessionFiles());
+	const staleFrames = new Set(allPages().flatMap((w) => w.frames()));
 	await box.click();
 	await win.keyboard.insertText(sc.prompt);
 	await win.keyboard.press("Enter");
@@ -299,7 +304,7 @@ try {
 	const frameDeadline = Date.now() + TURN_TIMEOUT_MS;
 	let doneAt = null;
 	while (!frame && Date.now() < frameDeadline) {
-		frame = await findAppFrame();
+		frame = await findAppFrame(staleFrames);
 		if (frame) break;
 		const f = newSession(before);
 		if (f && turnDone(f)) {
@@ -510,18 +515,21 @@ try {
 	log(`session: ${result.session} (turn_complete=${result.turn_complete})`);
 
 	writeResult();
-	ok = result.rendered && (!interact || result.interacted);
-	const why = !result.rendered
-		? result.forbidden?.length
-			? `app shows forbidden text [${result.forbidden}]`
-			: "app not rendered / DOM mismatch"
-		: interact && !result.interacted
-			? result.interact_forbidden?.length
-				? `interaction shows forbidden text [${result.interact_forbidden}]`
-				: "interaction did not re-render"
-			: interact
-				? "app rendered + interaction re-rendered"
-				: "app rendered";
+	ok =
+		result.rendered && result.turn_complete && (!interact || result.interacted);
+	const why = !result.turn_complete
+		? "the Codex turn never completed"
+		: !result.rendered
+			? result.forbidden?.length
+				? `app shows forbidden text [${result.forbidden}]`
+				: "app not rendered / DOM mismatch"
+			: interact && !result.interacted
+				? result.interact_forbidden?.length
+					? `interaction shows forbidden text [${result.interact_forbidden}]`
+					: "interaction did not re-render"
+				: interact
+					? "app rendered + interaction re-rendered"
+					: "app rendered";
 	console.log(ok ? `DRIVE: OK (${why})` : `DRIVE: FAIL (${why})`);
 } catch (e) {
 	console.log("DRIVE: ERROR", e.message.split("\n")[0]);
