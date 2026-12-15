@@ -164,6 +164,12 @@ fn test_frontend_config_sanitization() {
             redaction: RedactionConfig::default(),
         },
         server: ServerConfig::default(),
+        mcp: McpConfig::default(),
+        database: DatabaseConfig {
+            url: Some("postgres://user:hunter2@db/app".into()),
+            max_connections: 5,
+        },
+        auth: AuthConfig::default(),
         features: HashMap::new(),
         openai_api_key: Some("secret-key".to_string()),
         anthropic_api_key: None,
@@ -196,6 +202,7 @@ fn test_frontend_config_sanitization() {
         "secret-perplexity",
         "secret-gemini",
         "api_key",
+        "hunter2",
     ] {
         assert!(
             !full_json.contains(leaked),
@@ -212,4 +219,36 @@ fn test_logging_verbose_default_is_false() {
         !config.logging.verbose,
         "Logging verbose should be false by default"
     );
+}
+
+#[test]
+fn auth_defaults_on_outside_dev() {
+    let mut cfg = load_config().expect("Should load config");
+    cfg.auth.enabled = None;
+    cfg.dev_env = "dev".into();
+    assert!(!cfg.auth_enabled());
+    cfg.dev_env = "prod".into();
+    assert!(cfg.auth_enabled());
+    cfg.auth.enabled = Some(false);
+    assert!(!cfg.auth_enabled());
+}
+
+#[test]
+fn list_env_values_split_on_commas() {
+    assert_eq!(
+        super::split_list(" a.com, b.com ,,"),
+        vec!["a.com".to_string(), "b.com".to_string()]
+    );
+    assert!(super::split_list("").is_empty());
+}
+
+#[test]
+fn database_debug_redacts_the_url() {
+    let db = crate::DatabaseConfig {
+        url: Some("postgres://app:hunter2@db/app".into()),
+        max_connections: 5,
+    };
+    let shown = format!("{db:?}");
+    assert!(!shown.contains("hunter2"), "{shown}");
+    assert!(shown.contains("<redacted>"), "{shown}");
 }

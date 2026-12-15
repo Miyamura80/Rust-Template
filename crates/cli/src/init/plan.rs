@@ -31,7 +31,7 @@ fn render_settings(config: &Config) -> String {
     let surfaces: Vec<&str> = config.surfaces.iter().map(|s| s.as_str()).collect();
     table.add_row(vec!["surfaces", &surfaces.join(", ")]);
     table.add_row(vec![
-        Cell::new("cli diagnostics"),
+        Cell::new("cli (list/call)"),
         yes_no(config.has_surface(Surface::Cli)),
     ]);
     table.add_row(vec![

@@ -1,0 +1,53 @@
+name: MCP App Tests
+
+# Type-check and unit-test every MCP App frontend under crates/mcp/apps/.
+# An app is a directory with a package.json; its dist/mcp-app.html is
+# committed and embedded into the binary with include_str!.
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'crates/mcp/apps/**'
+      - '.github/workflows/apps_test.yaml'
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'crates/mcp/apps/**'
+      - '.github/workflows/apps_test.yaml'
+  workflow_dispatch:
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    outputs:
+      apps: ${{ steps.list.outputs.apps }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: List apps
+        id: list
+        run: |
+          apps=$(ls -d crates/mcp/apps/*/package.json | xargs -n1 dirname | xargs -n1 basename | jq -Rnc '[inputs]')
+          echo "apps=$apps" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: discover
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.discover.outputs.apps) }}
+    defaults:
+      run:
+        working-directory: ./crates/mcp/apps/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Type-check and test
+        run: bun run test
+      - name: Committed bundle is up to date
+        run: |
+          bun run build
+          git diff --exit-code -- dist/

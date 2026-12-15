@@ -28,6 +28,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub server: ServerConfig,
     #[serde(default)]
+    pub mcp: McpConfig,
+    #[serde(default)]
+    pub database: DatabaseConfig,
+    #[serde(default)]
+    pub auth: AuthConfig,
+    #[serde(default)]
     pub features: HashMap<String, bool>,
 
     // Secret credentials - never serialized (`skip_serializing` = the security
@@ -120,6 +126,108 @@ impl Default for ServerConfig {
             cors_allow_origins: Vec::new(),
         }
     }
+}
+
+/// API-key authentication on `/api/v1/commands` and `/mcp`.
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct AuthConfig {
+    /// `None` (unset) = required everywhere except `dev_env: dev`, so a
+    /// production deploy is never open by accident.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+impl AppConfig {
+    /// `dev_env: dev`: local development, where open defaults are fine.
+    pub fn is_dev(&self) -> bool {
+        self.dev_env == "dev"
+    }
+
+    /// Whether callers must present an API key.
+    pub fn auth_enabled(&self) -> bool {
+        self.auth.enabled.unwrap_or(!self.is_dev())
+    }
+
+    /// Settings that are fine in dev but unsafe in a deploy. `appctl serve`
+    /// prints them at startup and `doctor` reports them; empty in dev.
+    pub fn production_warnings(&self) -> Vec<&'static str> {
+        if self.is_dev() {
+            return Vec::new();
+        }
+        let mut warnings = Vec::new();
+        if !self.auth_enabled() {
+            warnings.push("API-key auth is disabled outside dev, so anyone can call /api/v1 and /mcp; unset auth.enabled");
+        }
+        if self.server.cors_allow_origins.is_empty() {
+            warnings.push("CORS is permissive (any origin); set server.cors_allow_origins");
+        }
+        warnings
+    }
+}
+
+/// Database settings. SQLite or Postgres, picked by the URL scheme.
+#[derive(Deserialize, Serialize, Clone)]
+pub struct DatabaseConfig {
+    /// `sqlite://data/app.db?mode=rwc`, `sqlite::memory:` or
+    /// `postgres://user:pass@host/db`. Empty disables the database. Never
+    /// serialized: a Postgres URL usually carries a password. Override with
+    /// `APP__DATABASE__URL`.
+    #[serde(default, skip_serializing)]
+    pub url: Option<String>,
+    #[serde(default = "default_max_connections")]
+    pub max_connections: u32,
+}
+
+fn default_max_connections() -> u32 {
+    5
+}
+
+// Hand-written so a Postgres password in `url` never reaches debug output.
+impl std::fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatabaseConfig")
+            .field("url", &self.url.as_ref().map(|_| "<redacted>"))
+            .field("max_connections", &self.max_connections)
+            .finish()
+    }
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            url: None,
+            max_connections: default_max_connections(),
+        }
+    }
+}
+
+impl DatabaseConfig {
+    /// The configured URL, or `None` when unset or blank.
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+    }
+}
+
+/// MCP transport settings (`/mcp` on `appctl serve`, and `appctl mcp`).
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct McpConfig {
+    /// `Host` header values accepted on `/mcp` besides loopback (the
+    /// DNS-rebinding guard). Add the public hostname when deploying.
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+    /// Browser `Origin`s accepted on `/mcp`; empty disables Origin checks.
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
+    /// `instructions` sent to MCP clients at initialization.
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// Serve every tool headless (no elicitation, apps or extra content).
+    #[serde(default)]
+    pub disable_enhancers: bool,
+    /// Keep enhancers but attach no `ui://` apps (for a host that renders
+    /// them badly).
+    #[serde(default)]
+    pub disable_apps: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -265,6 +373,40 @@ pub fn reset_config() {
     *write = None;
 }
 
+/// Re-read every config layer and swap the cached config. Call after writing
+/// the local override file (the `config_set` command does). The previous
+/// config stays leaked, so `&'static` references held elsewhere stay valid;
+/// reloads are rare operator actions, so the leak is bounded in practice.
+pub fn reload_config() -> Result<&'static AppConfig, ConfigError> {
+    let app_config = load_config()?;
+    let frontend_config = FrontendConfig::from(&app_config);
+    let storage = ConfigStorage {
+        app: Box::leak(Box::new(app_config)),
+        frontend: Box::leak(Box::new(frontend_config)),
+    };
+    *CONFIG_STORAGE.write().unwrap() = Some(storage);
+    Ok(storage.app)
+}
+
+/// The primary config file: `APP_CONFIG_PATH`, else `global_config.yaml` next
+/// to this crate.
+pub fn config_path() -> std::path::PathBuf {
+    std::env::var("APP_CONFIG_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| config_base_dir().join("global_config.yaml"))
+}
+
+/// The git-ignored local override layer (`.global_config.yaml` next to
+/// [`config_path`]). `config_set` writes here; it beats the YAML layers but
+/// loses to `APP__` env vars.
+pub fn local_override_path() -> std::path::PathBuf {
+    config_path()
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".global_config.yaml")
+}
+
 /// Directory config files resolve against: this crate's dir
 /// (`CARGO_MANIFEST_DIR`) for `cargo run`/`test`; a deployed binary should set
 /// `APP_CONFIG_PATH` instead (sibling overrides resolve next to that file).
@@ -273,11 +415,21 @@ fn config_base_dir() -> std::path::PathBuf {
 }
 
 fn load_config() -> Result<AppConfig, ConfigError> {
+    load_config_with_local(&local_override_path())
+}
+
+/// Load every layer as usual, but read the local override layer from
+/// `candidate` instead of the live file. `config_set` uses this to validate
+/// a new override before it replaces the live one, so a rejected value is
+/// never visible to other processes.
+pub fn validate_local_override(candidate: &std::path::Path) -> Result<(), ConfigError> {
+    load_config_with_local(candidate).map(|_| ())
+}
+
+fn load_config_with_local(local_config_path: &std::path::Path) -> Result<AppConfig, ConfigError> {
     // `APP_CONFIG_PATH` (full path to the primary YAML) overrides the default
     // location; production/local overrides are resolved next to it.
-    let config_path = std::env::var("APP_CONFIG_PATH")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| config_base_dir().join("global_config.yaml"));
+    let config_path = config_path();
 
     let config_dir = config_path
         .parent()
@@ -285,7 +437,6 @@ fn load_config() -> Result<AppConfig, ConfigError> {
         .unwrap_or_else(|| std::path::PathBuf::from("."));
 
     let prod_config_path = config_dir.join("production_config.yaml");
-    let local_config_path = config_dir.join(".global_config.yaml");
 
     let builder = Config::builder()
         // Load default config (mandatory)
@@ -293,12 +444,37 @@ fn load_config() -> Result<AppConfig, ConfigError> {
         // Load production config if in prod
         .add_source(File::from(prod_config_path).required(false))
         // Load local override
-        .add_source(File::from(local_config_path).required(false))
+        .add_source(File::from(local_config_path.to_path_buf()).required(false))
         // Load environment variables
         // Map nested env vars like APP__LOGGING__VERBOSE=true
         .add_source(Environment::with_prefix("APP").separator("__"));
 
+    // List settings come from one comma-separated env var
+    // (APP__MCP__ALLOWED_HOSTS=a.com,b.com). Overrides beat every source.
+    let mut builder = builder;
+    for key in LIST_ENV_KEYS {
+        let var = format!("APP__{}", key.replace('.', "__").to_ascii_uppercase());
+        if let Ok(raw) = std::env::var(&var) {
+            builder = builder.set_override(*key, split_list(&raw))?;
+        }
+    }
+
     builder.build()?.try_deserialize()
+}
+
+/// Settings that are lists of strings, settable as `a,b,c` from the env.
+const LIST_ENV_KEYS: &[&str] = &[
+    "mcp.allowed_hosts",
+    "mcp.allowed_origins",
+    "server.cors_allow_origins",
+];
+
+fn split_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 #[cfg(test)]

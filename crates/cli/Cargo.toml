@@ -2,7 +2,7 @@
 name = "appctl"
 version = "0.1.0"
 edition = "2021"
-description = "CLI + HTTP API harness for the Rust server template"
+description = "CLI, HTTP API and MCP server for the Rust server template"
 license = "MIT"
 
 [[bin]]
@@ -13,28 +13,32 @@ path = "src/main.rs"
 # The template ships with every surface enabled. `appctl init` prunes a surface
 # by dropping its feature from this `default` list (via toml_edit), so a
 # `cli-only` or `server-only` project compiles without the code it doesn't use.
-default = ["cli", "http-api"]
-# CLI diagnostic subcommands (doctor / call / probe / run-scenario).
+default = ["cli", "http-api", "mcp"]
+# CLI subcommands (list / call). `http-api` keeps them too: `appctl call` is how
+# an operator mints API keys (`api_key_create` is CLI-only) in a server build.
 cli = []
-# The axum HTTP API (`appctl serve`) and its tower middleware stack. `app-config`
-# is only read by the HTTP server, so a `cli-only` prune drops it too.
-http-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:app-config"]
+# The axum HTTP API (`appctl serve`) and its tower middleware stack.
+http-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:sqlx"]
+# The MCP transport: `appctl mcp` (stdio), plus `/mcp` on `appctl serve` when
+# `http-api` is also on.
+mcp = ["dep:app-mcp"]
 
 [dependencies]
 engine = { path = "../engine" }
-app-config = { path = "../config", optional = true }
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+app-mcp = { path = "../mcp", optional = true }
+app-config = { path = "../config" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde-saphyr = { version = "=2.0.0", default-features = false, features = ["deserialize"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net", "io-util", "signal"] }
-axum = { version = "0.7", optional = true }
+axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "request-id"], optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v4"] }
+sqlx = { version = "0.9", default-features = false, optional = true }
 dialoguer = "0.12.0"
 walkdir = "2"
 toml_edit = "0.22"

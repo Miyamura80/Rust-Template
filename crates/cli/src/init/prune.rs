@@ -233,7 +233,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join("crates/cli/src")).unwrap();
-        std::fs::write(root.join("crates/cli/src/serve_http.rs"), "// serve").unwrap();
+        std::fs::write(root.join("crates/cli/src/http"), "// serve").unwrap();
         std::fs::write(
             root.join("crates/cli/Cargo.toml"),
             "[features]\ndefault = [\"cli\", \"http-api\"]\n",
@@ -245,6 +245,6 @@ mod tests {
         let done = apply(&c, root, true).unwrap();
         assert!(!done.is_empty());
         // Nothing actually removed.
-        assert!(root.join("crates/cli/src/serve_http.rs").exists());
+        assert!(root.join("crates/cli/src/http").exists());
     }
 }

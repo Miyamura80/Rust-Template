@@ -1,26 +1,26 @@
-//! `appctl` – the Rust server template's unified CLI + HTTP API binary.
+//! `appctl`: the Rust server template's unified CLI, HTTP API and MCP binary.
 //!
 //! Runs the shared `engine` command registry over multiple transports:
-//! `serve` (axum HTTP API) plus the CLI diagnostics (`call`, `probe`, `doctor`,
-//! `run-scenario`). `init` onboards the template into a real project, `new`
-//! scaffolds a fresh engine command, and `mcp` is a stub for the future MCP
-//! transport. Transports are cargo features (`cli`, `http-api`) so `appctl
-//! init` can prune a surface and still leave a compiling project.
+//! `serve` (axum HTTP API, with MCP mounted at `/mcp`), `mcp` (MCP over
+//! stdio) and the CLI itself (`list`, `call`). `init` onboards the template
+//! into a real project and `new` scaffolds a fresh engine command. Transports
+//! are cargo features (`cli`, `http-api`, `mcp`) so `appctl init` can prune a
+//! surface and still leave a compiling project.
 
-#[cfg(feature = "cli")]
-mod diagnostics;
+// `call` is also the operator entry point for CLI-only commands such as
+// `api_key_create`, so a server-only build keeps it.
+#[cfg(any(feature = "cli", feature = "http-api"))]
+mod call;
+#[cfg(feature = "http-api")]
+mod http;
 mod init;
 mod mcp;
 mod scaffold;
-#[cfg(feature = "http-api")]
-mod serve_http;
 
 use clap::{Parser, Subcommand};
 
 #[cfg(any(feature = "cli", feature = "http-api"))]
-use engine::{AppContext, CommandRegistry};
-#[cfg(feature = "cli")]
-use std::path::PathBuf;
+use engine::CommandRegistry;
 
 // CLI definition
 
@@ -28,7 +28,7 @@ use std::path::PathBuf;
 #[command(
     name = "appctl",
     version,
-    about = "CLI + HTTP API harness for the Rust server template"
+    about = "CLI, HTTP API and MCP server for the Rust server template"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -43,69 +43,31 @@ enum Commands {
     /// Scaffold a new engine command from the template.
     New(scaffold::NewArgs),
 
-    /// (stub) Serve the registry over MCP - designed-for, not yet implemented.
+    /// Serve the command registry over MCP stdio (for hosts that spawn a child process).
     Mcp,
 
-    /// Collect environment facts and emit an env summary.
-    #[cfg(feature = "cli")]
-    Doctor {
-        /// Output as JSON instead of human-readable text.
+    /// List the commands available on the CLI.
+    #[cfg(any(feature = "cli", feature = "http-api"))]
+    List {
+        /// Output JSON schemas instead of a table.
         #[arg(long)]
         json: bool,
-        /// Write result JSON to this path.
-        #[arg(long)]
-        out: Option<PathBuf>,
     },
 
-    /// Invoke a backend command by name with JSON args.
-    #[cfg(feature = "cli")]
+    /// Invoke a command by name with JSON args; prints its output as JSON.
+    #[cfg(any(feature = "cli", feature = "http-api"))]
     Call {
-        /// Command name (e.g. "ping", "read_file", "write_file").
+        /// Command name (see `appctl list`).
         cmd: String,
         /// JSON args to pass to the command.
         #[arg(long, default_value = "{}")]
         args: String,
-        /// Output as JSON.
-        #[arg(long)]
-        json: bool,
         /// Abort the command after this long (e.g. "30s", "5000ms", "2m").
         #[arg(long)]
         timeout: Option<String>,
-        /// Directory for artifacts output.
-        #[arg(long)]
-        artifacts: Option<PathBuf>,
     },
 
-    /// Targeted capability check: filesystem or network.
-    #[cfg(feature = "cli")]
-    Probe {
-        /// Probe target: filesystem | network
-        target: String,
-        /// Output as JSON.
-        #[arg(long)]
-        json: bool,
-        /// Directory for artifacts output.
-        #[arg(long)]
-        artifacts: Option<PathBuf>,
-    },
-
-    /// Run a scripted scenario from a YAML file.
-    #[cfg(feature = "cli")]
-    RunScenario {
-        /// Path to the scenario YAML file.
-        file: PathBuf,
-        /// Directory for artifacts output.
-        #[arg(long)]
-        artifacts: Option<PathBuf>,
-        /// Output as JSON.
-        #[arg(long)]
-        json: bool,
-        /// Run interactively with go-back navigation.
-        #[arg(long)]
-        interactive: bool,
-    },
-
-    /// Start the HTTP API server (axum). Host/port default from config.
+    /// Start the HTTP API server (axum), with MCP at /mcp. Host/port default from config.
     #[cfg(feature = "http-api")]
     Serve {
         /// Bind host (overrides config `server.host`).
@@ -117,13 +79,85 @@ enum Commands {
     },
 }
 
+/// The loaded config, or exit with a hint (the server cannot run without it).
+#[cfg(feature = "http-api")]
+fn config_or_exit() -> &'static app_config::AppConfig {
+    app_config::try_get_config().unwrap_or_else(|e| {
+        eprintln!("error: failed to load configuration: {e}");
+        eprintln!(
+            "hint: ensure global_config.yaml exists, or set APP_CONFIG_PATH \
+             to point at your config file."
+        );
+        std::process::exit(1);
+    })
+}
+
+/// Connect the capabilities `cfg` configures. `strict` (the server) exits when
+/// one is unreachable; otherwise it warns and continues without it, so
+/// commands that do not need the database still work.
+#[cfg(any(feature = "cli", feature = "http-api", feature = "mcp"))]
+async fn connect(cfg: &app_config::AppConfig, strict: bool) -> engine::AppContext {
+    match engine::AppContext::from_config(cfg).await {
+        Ok(caps) => caps,
+        Err(e) if strict => {
+            eprintln!("error: {e}");
+            eprintln!("hint: check database.url (APP__DATABASE__URL), or set it empty to run without a database.");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("warning: {e}; continuing without a database");
+            engine::AppContext::default()
+        }
+    }
+}
+
+/// Capabilities for one-shot CLI calls and stdio MCP: best effort, never exits.
+#[cfg(any(feature = "cli", feature = "http-api", feature = "mcp"))]
+pub(crate) async fn load_caps_lenient() -> engine::AppContext {
+    match app_config::try_get_config() {
+        Ok(cfg) => connect(cfg, false).await,
+        Err(e) => {
+            eprintln!("warning: configuration failed to load ({e}); running without a database");
+            engine::AppContext::default()
+        }
+    }
+}
+
+/// `appctl serve`: load config once, check it is safe to start, then serve.
+#[cfg(feature = "http-api")]
+async fn serve(host: Option<String>, port: Option<u16>) {
+    let cfg = config_or_exit();
+    let caps = connect(cfg, true).await;
+    let auth_required = cfg.auth_enabled();
+    if auth_required && caps.db().is_none() {
+        eprintln!("error: auth is enabled but no database is configured (API keys live there).");
+        eprintln!("hint: set database.url, or auth.enabled: false for local development.");
+        std::process::exit(1);
+    }
+    for warning in cfg.production_warnings() {
+        eprintln!("warning: {warning}");
+    }
+    if let Some(db) = caps.db() {
+        http::spawn_sweeper(db.clone());
+    }
+    let state = http::AppState {
+        caps: std::sync::Arc::new(caps),
+        registry: std::sync::Arc::new(CommandRegistry::new()),
+        auth_required,
+    };
+    let host = host.unwrap_or_else(|| cfg.server.host.clone());
+    let port = port.unwrap_or(cfg.server.port);
+    let settings = http::ServeSettings::from_config(cfg);
+    if let Err(e) = http::run_server(&host, port, state, &settings).await {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
 // Main
 
 #[tokio::main]
 async fn main() {
-    // Install ring as the rustls crypto provider (reqwest needs this with rustls-no-provider)
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
     // Initialise tracing for CLI (structured, no config dependency)
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -145,62 +179,15 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        Commands::Mcp => mcp::run(),
-        #[cfg(feature = "cli")]
-        Commands::Doctor { json, out } => diagnostics::cmd_doctor(json, out).await,
-        #[cfg(feature = "cli")]
-        Commands::Call {
-            cmd,
-            args,
-            json,
-            timeout,
-            artifacts,
-        } => {
-            let ctx = AppContext::default();
-            let registry = CommandRegistry::new();
-            diagnostics::cmd_call(&cmd, &args, json, timeout, artifacts, &ctx, &registry).await
-        }
-        #[cfg(feature = "cli")]
-        Commands::Probe {
-            target,
-            json,
-            artifacts,
-        } => {
-            let ctx = AppContext::default();
-            diagnostics::cmd_probe(&target, json, artifacts, &ctx).await
-        }
-        #[cfg(feature = "cli")]
-        Commands::RunScenario {
-            file,
-            artifacts,
-            json,
-            interactive,
-        } => {
-            let ctx = AppContext::default();
-            let registry = CommandRegistry::new();
-            diagnostics::cmd_run_scenario(&file, json, interactive, artifacts, &ctx, &registry)
-                .await
+        Commands::Mcp => mcp::run().await,
+        #[cfg(any(feature = "cli", feature = "http-api"))]
+        Commands::List { json } => call::cmd_list(&CommandRegistry::new(), json),
+        #[cfg(any(feature = "cli", feature = "http-api"))]
+        Commands::Call { cmd, args, timeout } => {
+            let caps = load_caps_lenient().await;
+            call::cmd_call(&caps, &CommandRegistry::new(), &cmd, &args, timeout).await
         }
         #[cfg(feature = "http-api")]
-        Commands::Serve { host, port } => {
-            let ctx = AppContext::default();
-            let registry = CommandRegistry::new();
-            let config = match app_config::try_get_config() {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("error: failed to load configuration: {e}");
-                    eprintln!(
-                        "hint: ensure global_config.yaml exists, or set APP_CONFIG_PATH \
-                         to point at your config file."
-                    );
-                    std::process::exit(1);
-                }
-            };
-            let cfg = &config.server;
-            let host = host.unwrap_or_else(|| cfg.host.clone());
-            let port = port.unwrap_or(cfg.port);
-            let settings = serve_http::ServeSettings::from_config(cfg);
-            serve_http::run_server(host, port, ctx, registry, settings).await
-        }
+        Commands::Serve { host, port } => serve(host, port).await,
     }
 }

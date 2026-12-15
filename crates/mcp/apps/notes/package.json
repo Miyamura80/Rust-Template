@@ -1,0 +1,19 @@
+{
+	"name": "notes-app",
+	"private": true,
+	"version": "0.0.0",
+	"type": "module",
+	"scripts": {
+		"build": "vite build",
+		"test": "bun run typecheck && vitest run",
+		"typecheck": "tsc --noEmit"
+	},
+	"devDependencies": {
+		"@modelcontextprotocol/ext-apps": "^1.1.2",
+		"jsdom": "^29.1.1",
+		"typescript": "^5.7.2",
+		"vite": "^6.0.5",
+		"vite-plugin-singlefile": "^2.1.0",
+		"vitest": "^3.0.0"
+	}
+}

@@ -1,5 +1,11 @@
 # PRD: Tauri → Rust Server + CLI/API Template
 
+> **Status:** historical. This PRD planned the Tauri-to-server port. The
+> template has since moved further toward MCP-Template: the local-machine
+> commands (probes, scenarios, file I/O) are gone, MCP is built (`docs/mcp.md`),
+> and DB, auth, idempotency and LLM are in place. See `README.md` for the
+> current shape.
+
 ## 1. Overview
 
 Convert this Tauri desktop template into a **Rust application-server template**

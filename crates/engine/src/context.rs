@@ -1,94 +1,86 @@
-//! Application context – holds capability trait objects and config.
+//! Application context: shared capabilities plus per-request state.
 //!
-//! Two layers, mirroring the transport design:
-//! - [`AppContext`] holds the shared OS capabilities (fs/net). It is
-//!   built once at process/transport start and shared (e.g. behind an `Arc` in
-//!   the HTTP server's state).
-//! - [`Ctx`] is constructed **per request/invocation**, borrowing the shared
-//!   capabilities and carrying request-scoped data (`request_id`, `deadline`).
-//!   Commands receive `&Ctx`. This is the seam where auth/identity would later
-//!   attach - no identity field exists yet, by design.
+//! Two layers:
+//! - [`AppContext`] holds the shared capabilities (database, LLM client). It
+//!   is built once at process start and shared (behind an `Arc` in the HTTP
+//!   server's state).
+//! - [`Ctx`] is built **per request/invocation**. It borrows the shared
+//!   capabilities and carries request-scoped data: `request_id` and the
+//!   caller's `identity` (set by the auth layer).
+//!
+//! Configuration is read through [`app_config::get_config`], the same way
+//! MCP-Template services read `global_config`.
 
-use crate::platform::{ReqwestNetwork, StdFilesystem};
-use crate::traits::*;
-use crate::types::new_run_id;
-use std::time::Instant;
+use crate::db::{Db, DbError};
+use crate::error::CommandError;
+use crate::llm::{LlmClient, LlmOps};
+use serde::Serialize;
+use std::sync::Arc;
 
-/// Central context passed to all engine operations.
-///
-/// Holds trait-object capabilities. [`AppContext::default`] wires the real
-/// platform implementations; [`AppContext::new`] is the injection seam - pass
-/// stub capabilities to it to run a command against fakes (e.g. an offline test
-/// filesystem/network).
+/// Shared capabilities. [`AppContext::default`] has none (no database), which
+/// suits pure commands and tests; [`AppContext::from_config`] wires the real
+/// ones; the `with_*` builders inject fakes.
+#[derive(Default)]
 pub struct AppContext {
-    fs: Box<dyn FilesystemOps>,
-    network: Box<dyn NetworkOps>,
-    /// Target URL the `network` probe hits. Defaults to
-    /// [`DEFAULT_NETWORK_PROBE_HOST`], overridable via the
-    /// `APP__NETWORK_PROBE_HOST` env var or by setting this field directly
-    /// (e.g. to an internal health endpoint you control).
-    pub network_probe_host: String,
-}
-
-/// Default target for the `network` probe when no override is set.
-pub const DEFAULT_NETWORK_PROBE_HOST: &str = "https://httpbin.org/get";
-
-impl Default for AppContext {
-    /// Wire the real platform capabilities. Use [`AppContext::new`] to inject
-    /// stub implementations instead.
-    ///
-    /// This is the production path, so it also honors the
-    /// `APP__NETWORK_PROBE_HOST` env override for the `network` probe target.
-    /// [`AppContext::new`] deliberately does **not** read env, so stub-injecting
-    /// tests stay deterministic regardless of ambient environment.
-    fn default() -> Self {
-        let mut ctx = Self::new(Box::new(StdFilesystem), Box::new(ReqwestNetwork));
-        if let Some(host) = std::env::var("APP__NETWORK_PROBE_HOST")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-        {
-            ctx.network_probe_host = host;
-        }
-        ctx
-    }
+    db: Option<Db>,
+    llm: Option<Arc<dyn LlmOps>>,
 }
 
 impl AppContext {
-    /// Build a context over caller-supplied capabilities. This is the seam for
-    /// injecting stubs (tests, offline runs); [`AppContext::default`] wires the
-    /// real platform ones. Pure: reads no environment, so tests are
-    /// deterministic. `network_probe_host` starts at
-    /// [`DEFAULT_NETWORK_PROBE_HOST`] and can be overridden by setting the field
-    /// directly.
-    pub fn new(fs: Box<dyn FilesystemOps>, network: Box<dyn NetworkOps>) -> Self {
-        Self {
-            fs,
-            network,
-            network_probe_host: DEFAULT_NETWORK_PROBE_HOST.to_string(),
+    /// Connect everything `cfg` configures. Fails only when a configured
+    /// dependency is unreachable; an unset one is simply absent.
+    pub async fn from_config(cfg: &app_config::AppConfig) -> Result<Self, DbError> {
+        let mut caps = Self::default().with_llm(Arc::new(LlmClient::from_config(cfg)));
+        if let Some(url) = cfg.database.url() {
+            caps.db = Some(Db::connect(url, cfg.database.max_connections).await?);
         }
+        Ok(caps)
     }
 
-    pub fn fs(&self) -> &dyn FilesystemOps {
-        self.fs.as_ref()
+    pub fn with_db(mut self, db: Db) -> Self {
+        self.db = Some(db);
+        self
     }
 
-    pub fn network(&self) -> &dyn NetworkOps {
-        self.network.as_ref()
+    pub fn db(&self) -> Option<&Db> {
+        self.db.as_ref()
+    }
+
+    /// Inject an LLM (the real [`LlmClient`] or a `FakeLlm`).
+    pub fn with_llm(mut self, llm: Arc<dyn LlmOps>) -> Self {
+        self.llm = Some(llm);
+        self
+    }
+
+    pub fn llm(&self) -> Option<&dyn LlmOps> {
+        self.llm.as_deref()
     }
 }
 
+/// The subject used when no identity is present.
+pub const ANONYMOUS: &str = "anonymous";
+
+/// A fresh, unique id for one invocation (surfaced as `x-run-id`).
+pub fn new_run_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// Who is calling. Set by the transport's auth layer; `None` when auth is
+/// disabled (local dev, the CLI).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Identity {
+    /// Stable id of the principal (the API key's owner, an OAuth `sub`).
+    pub subject: String,
+    /// Granted scopes, e.g. `["tools:read", "tools:write"]`.
+    pub scopes: Vec<String>,
+}
+
 /// Per-request context passed to every [`Command`](crate::commands::Command).
-///
-/// Borrows the shared [`AppContext`] capabilities and adds request-scoped
-/// state. Built fresh for each invocation so each request gets its own
-/// `request_id` (and, when set, `deadline`).
 pub struct Ctx<'a> {
-    /// Unique id for this invocation (surfaced as `run_id` in the CLI envelope
-    /// and the `x-run-id` HTTP header).
+    /// Unique id for this invocation (the `x-run-id` HTTP header).
     pub request_id: String,
-    /// Optional wall-clock deadline for this invocation. Enforcement lives in
-    /// the transport (scenario runner / tower timeout); commands may consult it.
-    pub deadline: Option<Instant>,
+    /// The authenticated caller, if any.
+    pub identity: Option<Identity>,
     caps: &'a AppContext,
 }
 
@@ -97,25 +89,28 @@ impl<'a> Ctx<'a> {
     pub fn new(caps: &'a AppContext) -> Self {
         Self {
             request_id: new_run_id(),
-            deadline: None,
+            identity: None,
             caps,
         }
     }
 
-    /// Build a context with a caller-supplied request id (e.g. an incoming
-    /// `x-run-id`/trace header).
-    pub fn with_request_id(caps: &'a AppContext, request_id: impl Into<String>) -> Self {
-        Self {
-            request_id: request_id.into(),
-            deadline: None,
-            caps,
-        }
-    }
-
-    /// Attach a deadline (builder-style).
-    pub fn with_deadline(mut self, deadline: Instant) -> Self {
-        self.deadline = Some(deadline);
+    /// Use a caller-supplied request id (an inbound `x-run-id` header).
+    pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
+        self.request_id = request_id.into();
         self
+    }
+
+    pub fn with_identity(mut self, identity: Option<Identity>) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    /// The principal data is owned by: the identity's subject, or
+    /// [`ANONYMOUS`] when auth is off (CLI, local dev).
+    pub fn subject(&self) -> &str {
+        self.identity
+            .as_ref()
+            .map_or(ANONYMOUS, |i| i.subject.as_str())
     }
 
     /// The shared capability bundle.
@@ -123,11 +118,20 @@ impl<'a> Ctx<'a> {
         self.caps
     }
 
-    pub fn fs(&self) -> &dyn FilesystemOps {
-        self.caps.fs()
+    /// The database, or a `DependencyMissing` error naming the config key.
+    pub fn db(&self) -> Result<&Db, CommandError> {
+        self.caps.db().ok_or_else(|| {
+            CommandError::DependencyMissing(
+                "no database is configured; set database.url (APP__DATABASE__URL)".into(),
+            )
+        })
     }
 
-    pub fn network(&self) -> &dyn NetworkOps {
-        self.caps.network()
+    /// The LLM capability, or `DependencyMissing` when none is wired (a
+    /// bare `AppContext::default()`).
+    pub fn llm(&self) -> Result<&dyn LlmOps, CommandError> {
+        self.caps
+            .llm()
+            .ok_or_else(|| CommandError::DependencyMissing("no LLM client is configured".into()))
     }
 }

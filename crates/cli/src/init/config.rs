@@ -30,9 +30,9 @@ pub const SENTINEL_ORG: &str = "Miyamura80";
 /// [`Surface`] set plus the optional extras.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
-    /// CLI diagnostics only; no HTTP server, no frontend.
+    /// CLI only; no HTTP or MCP server, no frontend.
     CliOnly,
-    /// HTTP API only; no interactive CLI diagnostics.
+    /// HTTP API and MCP only; no `list`/`call` CLI.
     ServerOnly,
     /// Both the CLI and the HTTP API (the template default).
     CliServer,
@@ -224,9 +224,7 @@ impl Config {
                     feature: surface.cargo_feature().to_string(),
                 });
                 if surface == Surface::HttpApi {
-                    ops.push(PruneOp::DeletePath(
-                        root.join("crates/cli/src/serve_http.rs"),
-                    ));
+                    ops.push(PruneOp::DeletePath(root.join("crates/cli/src/http")));
                 }
             }
         }
@@ -376,7 +374,7 @@ mod tests {
         )));
         assert!(ops
             .iter()
-            .any(|o| matches!(o, PruneOp::DeletePath(p) if p.ends_with("serve_http.rs"))));
+            .any(|o| matches!(o, PruneOp::DeletePath(p) if p.ends_with("http"))));
     }
 
     #[test]
