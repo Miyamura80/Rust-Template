@@ -72,10 +72,16 @@ if [ ! -e "$cfg.pre-e2e" ] && [ ! -L "$cfg.pre-e2e" ] \
    && { [ -L "$cfg" ] || { [ -s "$cfg" ] && ! head -1 "$cfg" | grep -qF "$marker"; }; }; then
   mv "$cfg" "$cfg.pre-e2e" || { echo "FATAL: could not back up $cfg"; exit 1; }
   echo "backed up existing $cfg -> $cfg.pre-e2e"
+elif { [ -e "$cfg.pre-e2e" ] || [ -L "$cfg.pre-e2e" ]; } \
+   && { [ -L "$cfg" ] || { [ -s "$cfg" ] && ! head -1 "$cfg" | grep -qF "$marker"; }; }; then
+  # A backup from an earlier run AND a config this harness did not write: down.sh
+  # would restore the old backup over it, so refuse rather than pick one.
+  echo "FATAL: $cfg was not written by this harness and $cfg.pre-e2e already exists; move one aside"
+  exit 1
 fi
 
 tmp_cfg="$(mktemp "$CODEX_HOME/.config.toml.XXXXXX")" || { echo "FATAL: mktemp in $CODEX_HOME"; exit 1; }
-cat > "$tmp_cfg" <<TOML
+cat > "$tmp_cfg" <<TOML || { rm -f "$tmp_cfg"; echo "FATAL: writing $tmp_cfg"; exit 1; }
 $marker
 model_provider = "openrouter"
 model = "$OPENROUTER_MODEL"

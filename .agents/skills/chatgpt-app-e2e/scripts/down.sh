@@ -13,11 +13,12 @@ pids="$(harness_pids | grep -vxF -f <(self_and_ancestors) || true)"
 [ -n "$pids" ] && kill -9 $pids 2>/dev/null
 log "stopped test services (appctl serve/ChatGPT app/xvfb)"
 if [ -e "$CODEX_HOME/config.toml.pre-e2e" ] || [ -L "$CODEX_HOME/config.toml.pre-e2e" ]; then
-  mv -f "$CODEX_HOME/config.toml.pre-e2e" "$CODEX_HOME/config.toml"
+  mv -f "$CODEX_HOME/config.toml.pre-e2e" "$CODEX_HOME/config.toml" \
+    || { log "FATAL: could not restore $CODEX_HOME/config.toml from config.toml.pre-e2e"; exit 1; }
   log "restored $CODEX_HOME/config.toml from its pre-e2e backup"
 fi
 if [ "${1:-}" = "--reset" ]; then
-  rm -f "$E2E_DB" "$E2E_DB-shm" "$E2E_DB-wal" "$API_KEY_FILE"
+  rm -f "$E2E_DB" "$E2E_DB-shm" "$E2E_DB-wal" "$API_KEY_FILE" "$API_KEY_FILE.user"
   log "reset: dropped the e2e DB + cached API key (re-run up.sh to mint a new one)"
 fi
 echo "teardown complete"

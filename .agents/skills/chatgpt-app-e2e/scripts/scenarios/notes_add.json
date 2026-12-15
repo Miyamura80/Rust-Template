@@ -17,6 +17,10 @@
 			"value": "e2e-added-{{run}}"
 		},
 		"click": { "selector": "button[type=submit]" },
-		"expect_dom_contains": ["e2e-added-{{run}}", "e2e-seed-note"]
+		"expect_dom_contains": [
+			"e2e-added-{{run}}",
+			"e2e-seed-note",
+			"e2e-delete-target"
+		]
 	}
 }

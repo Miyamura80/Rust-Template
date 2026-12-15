@@ -5,6 +5,7 @@
 	"app_uri": "ui://appctl/notes",
 	"expect": {
 		"tool_called": "note_list",
+		"tools_not_called": ["note_create", "note_delete"],
 		"round_trip": true,
 		"app_rendered": true,
 		"dom_contains": ["e2e-seed-note", "e2e-delete-target"]

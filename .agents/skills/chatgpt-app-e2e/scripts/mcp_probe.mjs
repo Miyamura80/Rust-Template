@@ -98,10 +98,16 @@ function assertScenario(scenarioPath) {
 	}
 	const calls = events.filter((e) => e.event === "call").map((e) => e.tool);
 	const want = exp.tool_called;
+	// Without a named tool any successful output would satisfy the round-trip.
+	if ((exp.round_trip ?? true) && !want) {
+		console.log("FAIL: scenario sets round_trip but no expect.tool_called");
+		return 1;
+	}
 	// A result counts only if it came back for the tool under test: a shell
 	// call's output is not an /mcp round-trip.
 	const gotResult = events.some(
-		(e) => e.event === "result" && e.ok && (e.tool || "").includes(want || ""),
+		(e) =>
+			e.event === "result" && e.ok && want && (e.tool || "").includes(want),
 	);
 	if (want && !calls.some((c) => (c || "").includes(want))) {
 		fails.push(

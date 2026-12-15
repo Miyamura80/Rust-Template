@@ -19,23 +19,29 @@ fi
 # Unrestricted scopes: the app calls note_create / note_delete back through /mcp.
 mint_key(){
   log "minting e2e API key (appctl call api_key_create)"
-  ( umask 077; appctl_env "$APPCTL" call api_key_create \
-      --args "{\"user_id\":\"$E2E_USER_ID\",\"name\":\"chatgpt-app-e2e\"}" \
+  local args
+  args="$(node -e 'console.log(JSON.stringify({user_id:process.argv[1],name:"chatgpt-app-e2e"}))' "$E2E_USER_ID")" \
+    || { log "FATAL encoding api_key_create args"; exit 1; }
+  ( umask 077; appctl_env "$APPCTL" call api_key_create --args "$args" \
     | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).api_key))' \
     > "$API_KEY_FILE" ) || { log "FATAL api_key_create"; rm -f "$API_KEY_FILE"; exit 1; }
   chmod 600 "$API_KEY_FILE"
   grep -q '^sk_' "$API_KEY_FILE" || { log "FATAL: api_key_create produced no key"; rm -f "$API_KEY_FILE"; exit 1; }
+  printf '%s' "$E2E_USER_ID" > "$API_KEY_FILE.user"
 }
-[ -s "$API_KEY_FILE" ] || mint_key
+# Re-mint when the cached key belongs to another E2E_USER_ID (a key from another
+# DB is caught by the 401 check in step 4).
+{ [ -s "$API_KEY_FILE" ] && [ "$(cat "$API_KEY_FILE.user" 2>/dev/null)" = "$E2E_USER_ID" ]; } || mint_key
 
 # 3) appctl serve on the e2e DB. dev_env stays the default; auth is forced on so
 # the host authenticates exactly like a deployed client would.
 # Only a server THIS harness started is ever reused (any other listener on the
 # port, e.g. a dev server on your real DB, is a hard error: the scenarios seed
 # and delete notes). One started from an older build is restarted, so scenarios
-# never run against a stale binary or its stale embedded ui:// HTML.
+# never run against a stale binary or its stale embedded ui:// HTML, and one
+# serving another E2E_DB_URL is restarted too. The binary is identified by content.
 BIN_STAMP="$E2E_HOME/rust-server.bin-stamp"
-bin_id(){ stat -Lc '%d %i %y %s' "$APPCTL"; }
+bin_id(){ printf '%s %s\n' "$(sha256sum < "$APPCTL" | cut -c1-64)" "$E2E_DB_URL"; }
 server_pid(){
   for p in $(harness_pids); do
     tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q -- "serve --host 127.0.0.1 --port $SRV_PORT" && echo "$p"
@@ -45,7 +51,7 @@ if is_up_http "$SRV_URL/healthz"; then
   pid="$(server_pid | head -1)"
   [ -n "$pid" ] || { log "FATAL: port $SRV_PORT is held by a server this harness did not start (stop it or set SRV_PORT)"; exit 1; }
   if [ "$(cat "$BIN_STAMP" 2>/dev/null)" != "$(bin_id)" ]; then
-    log "appctl rebuilt -> stopping stale server (pid $pid)"
+    log "appctl rebuilt or E2E_DB_URL changed -> stopping stale server (pid $pid)"
     kill "$pid" 2>/dev/null
     for _ in $(seq 20); do is_up_http "$SRV_URL/healthz" || break; sleep 0.5; done
     is_up_http "$SRV_URL/healthz" && { log "FATAL: stale server on :$SRV_PORT did not stop"; exit 1; }

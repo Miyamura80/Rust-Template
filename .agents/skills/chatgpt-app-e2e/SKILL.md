@@ -46,7 +46,7 @@ bash down.sh                      # stop what up.sh/run_test.sh started (down.sh
 `make test_apps_e2e` runs `up.sh && run_all.sh`, then `down.sh`. Each drive writes
 `$E2E_HOME/shot_<scenario>.png` (the app) and `shot_<scenario>.host.png` (the
 whole ChatGPT window). `E2E_VIDEO=1` also records `video_<scenario>.mp4` (ffmpeg
-`x11grab` of the Xvfb display).
+`x11grab` of the Xvfb display) when ffmpeg is installed; without it recording is skipped.
 
 ## Where this runs in the suite
 
