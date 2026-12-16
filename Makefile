@@ -34,7 +34,7 @@ help: ## Show this help message
 ########################################################
 
 ### App
-.PHONY: run build build-release dev build_apps test_apps gen_tool_docs tool_surface_docs_check
+.PHONY: run build build-release dev build_apps test_apps test_mcp_client_e2e gen_tool_docs tool_surface_docs_check
 
 run: ## Run the HTTP API server (appctl serve)
 	cargo run -p appctl -- serve
@@ -157,6 +157,12 @@ build_apps: ## Rebuild every MCP App bundle (crates/mcp/apps/*/dist, committed)
 test_apps: ## Type-check and test every MCP App frontend
 	@for d in $(APPS); do echo "$(YELLOW)🧪 $$d$(RESET)"; (cd $$d && bun install --frozen-lockfile && bun run test) || exit 1; done
 
+CLIENT_E2E := crates/mcp/client_e2e
+
+test_mcp_client_e2e: ## Drive /mcp with the official MCP TypeScript client: 2026-07-28 elicitation rounds + a 2025-11-25 session (builds appctl; NOT in make ci)
+	@echo "$(YELLOW)🧪 MCP client e2e ($(CLIENT_E2E))...$(RESET)"
+	cd $(CLIENT_E2E) && bun install --frozen-lockfile && bun run e2e
+
 gen_tool_docs: ## Regenerate the MCP tool reference (docs/content/docs/tools.mdx) from the registry
 	UPDATE_TOOL_DOCS=1 cargo test -q -p app-mcp --test tool_docs
 
@@ -221,7 +227,7 @@ knip: ## Find unused files, dependencies, and exports
 audit: ## Audit dependencies for vulnerabilities
 	@echo "$(YELLOW)🔍 Auditing frontend dependencies...$(RESET)"
 	bun audit  # root lockfile also covers the docs workspace
-	@for d in $(APPS); do echo "$(YELLOW)🔍 $$d$(RESET)"; (cd $$d && bun audit) || exit 1; done
+	@for d in $(APPS) $(CLIENT_E2E); do echo "$(YELLOW)🔍 $$d$(RESET)"; (cd $$d && bun audit) || exit 1; done
 	@echo "$(YELLOW)🔍 Auditing Rust dependencies...$(RESET)"
 	@if command -v cargo-deny > /dev/null 2>&1; then \
 		cargo deny check; \
