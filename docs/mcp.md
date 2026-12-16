@@ -116,6 +116,15 @@ pattern (SEP-2322) instead, which needs no back-channel, so it works on `/mcp`:
   (`APP__MCP__REQUEST_STATE_TTL_SECS`). A `requestState` sent with an older
   protocol version is rejected.
 
+`make test_mcp_client_e2e` checks this against a real third-party client: it
+starts `appctl serve` (auth on, throwaway SQLite) and drives `/mcp` with the
+official TypeScript client (`@modelcontextprotocol/client`, pinned in
+`crates/mcp/client_e2e/package.json`), whose driver answers `input_required`
+rounds itself. It covers accept, decline and cancel, a tampered or foreign
+`requestState`, a replayed final retry, a headless tool, a client without
+elicitation, and a 2025-11-25 session (never elicited over HTTP). It needs the
+npm registry for `bun install`, so it is not part of `make ci`.
+
 For a host that misbehaves, `mcp.disable_enhancers` serves every tool headless
 and `mcp.disable_apps` keeps enhancers but attaches no apps (env:
 `APP__MCP__DISABLE_ENHANCERS=true`, `APP__MCP__DISABLE_APPS=true`).
