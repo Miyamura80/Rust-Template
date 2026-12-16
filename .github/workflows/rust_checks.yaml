@@ -48,10 +48,24 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-on-failure: true
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Run Tests
-        run: cargo test --workspace
+      # Test tiers (.config/nextest.toml). `fast` is the exact complement of
+      # `slow` + `nondeterministic`, so the three steps together run every test
+      # `cargo test --workspace` would; the split shows which tier failed.
+      - name: Tests (fast tier)
+        run: make test_fast
+      - name: Tests (slow tier)
+        run: make test_slow
+      - name: Tests (nondeterministic tier)
+        run: make test_nondeterministic
+      # nextest does not run doctests.
+      - name: Doctests
+        run: cargo test --workspace --doc
       # `appctl init` can prune down to a single surface, so verify each
       # feature combination compiles cleanly on its own (not just the default).
       - name: Clippy (cli-only)

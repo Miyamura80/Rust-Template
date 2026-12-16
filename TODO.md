@@ -24,6 +24,6 @@
 - [x] Run a real 2026-07-28 client through `input_required` rounds (`make test_mcp_client_e2e`, official TS client)
 - [ ] Same rounds with a second client (Python SDK, rmcp client) and a multi-question enhancer
 - [ ] Sampling and `roots/list` in MRTR rounds (only form elicitation today)
-- [ ] Run the nextest `fast` tier in CI
+- [x] Run the nextest `fast` tier in CI
 - [x] Notes app: responsive layout so Add/Delete fit a narrow host column
 - [x] ChatGPT e2e: verify the rendered frame is the scenario's `ui://` app, not only its text
