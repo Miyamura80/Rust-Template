@@ -93,8 +93,16 @@ async function startServer(appctl: string, port: number) {
 		}
 		await Bun.sleep(100);
 	}
-	proc.kill();
+	await stopServer(proc);
 	throw new Error("appctl serve did not become healthy");
+}
+
+/** Kill the server and wait for it to exit, so its database is closed. */
+async function stopServer(proc: ReturnType<typeof spawn>) {
+	if (proc.exitCode !== null || proc.signalCode !== null) return;
+	const exited = new Promise((resolve) => proc.once("exit", resolve));
+	proc.kill();
+	await exited;
 }
 
 // ---------------------------------------------------------------- client
@@ -246,7 +254,14 @@ async function run(base: string, alice: string, bob: string) {
 			check(r.isError === true, `not an error: ${text(r)}`);
 			check(text(r).includes("PERMISSION_DENIED"), text(r));
 			const retry = calls(a.wire, "note_delete").at(-1);
-			check(retry?.req.params.inputResponses, "no retry leg");
+			const sent = Object.values(retry?.req.params.inputResponses ?? {}) as {
+				action?: string;
+			}[];
+			check(sent.length > 0, "no retry leg");
+			check(
+				sent.every((r) => r.action === action),
+				`retry did not carry ${action}: ${JSON.stringify(sent)}`,
+			);
 			check((await noteIds(a.client)).includes(id), "note was deleted");
 			return text(r).slice(0, 90);
 		});
@@ -261,6 +276,7 @@ async function run(base: string, alice: string, bob: string) {
 		check(!r.isError && r.structuredContent, text(r));
 		check(a.asked.length === n, "a headless tool elicited");
 		const leg = calls(a.wire, "greet").at(-1);
+		check(leg, "no greet leg recorded");
 		check(leg?.res.result.resultType !== "input_required", "input_required");
 		return JSON.stringify(r.structuredContent).slice(0, 90);
 	});
@@ -404,19 +420,21 @@ async function run(base: string, alice: string, bob: string) {
 
 // ---------------------------------------------------------------- main
 
-const appctl = appctlPath();
 const pkg = await Bun.file(
 	join(import.meta.dir, "node_modules", SDK, "package.json"),
 ).json();
-const alice = mintKey(appctl, "alice");
-const bob = mintKey(appctl, "bob");
-const { proc, base } = await startServer(appctl, await freePort());
+let server: Awaited<ReturnType<typeof startServer>> | undefined;
 try {
-	await run(base, alice, bob);
+	const appctl = appctlPath();
+	const alice = mintKey(appctl, "alice");
+	const bob = mintKey(appctl, "bob");
+	server = await startServer(appctl, await freePort());
+	await run(server.base, alice, bob);
 } finally {
-	proc.kill();
+	if (server) await stopServer(server.proc);
 	rmSync(dir, { recursive: true, force: true });
 }
+const base = server?.base;
 
 console.log(`\nMRTR e2e: ${SDK}@${pkg.version} -> appctl serve ${base}/mcp`);
 for (const r of results) {
