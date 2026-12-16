@@ -230,8 +230,14 @@ fn mount_mcp(_state: &AppState) -> Option<Router<AppState>> {
     None
 }
 
-/// Bind and serve until SIGTERM/SIGINT, then shut down gracefully. Startup
-/// policy (preflight checks, warnings, exit codes) belongs to the caller.
+/// How long in-flight requests get to finish after SIGTERM/SIGINT. A stream
+/// that never ends on its own (a handshake-era MCP session's SSE `GET`) would
+/// otherwise hold shutdown open for as long as its client stays connected.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// Bind and serve until SIGTERM/SIGINT, then shut down gracefully, giving
+/// open connections [`SHUTDOWN_GRACE`] to finish. Startup policy (preflight
+/// checks, warnings, exit codes) belongs to the caller.
 pub async fn run_server(
     host: &str,
     port: u16,
@@ -252,12 +258,39 @@ pub async fn run_server(
         host.to_string()
     };
     eprintln!("appctl serve listening on http://{display_host}:{port}");
-    // Connect info gives the rate limiter a client IP when auth is off.
-    let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+    serve_with_grace(listener, app, shutdown_signal(), SHUTDOWN_GRACE)
         .await
         .context("server error")
+}
+
+/// Serve until `signal`, then drain for at most `grace` before returning.
+async fn serve_with_grace(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    signal: impl std::future::Future<Output = ()> + Send + 'static,
+    grace: Duration,
+) -> std::io::Result<()> {
+    use std::future::IntoFuture;
+    let stopping = Arc::new(tokio::sync::Notify::new());
+    let notify = stopping.clone();
+    // Connect info gives the rate limiter a client IP when auth is off.
+    let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            signal.await;
+            notify.notify_one();
+        })
+        .into_future();
+    tokio::select! {
+        r = server => r,
+        () = async {
+            stopping.notified().await;
+            tokio::time::sleep(grace).await;
+        } => {
+            tracing::warn!(?grace, "connections still open after the shutdown grace period; closing them");
+            Ok(())
+        }
+    }
 }
 
 async fn shutdown_signal() {

@@ -158,8 +158,10 @@ pub struct NoteDelete;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NoteDeleteInput {
-    /// The `id` returned by note_create or note_list.
-    pub id: String,
+    /// The `id` returned by note_create or note_list. Required, unless the
+    /// client can ask the user to pick the note.
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -182,8 +184,10 @@ impl Command for NoteDelete {
     }
     fn validate(&self, input: &NoteDeleteInput) -> Result<(), CommandError> {
         // Ids are UUIDs; a cap keeps a stored failure (which names the id)
-        // small.
-        if input.id.is_empty() || input.id.len() > MAX_ID {
+        // small. A missing id gets the same answer: an MCP client that can be
+        // asked has already picked one through the enhancer.
+        let id = input.id.as_deref().unwrap_or_default();
+        if id.is_empty() || id.len() > MAX_ID {
             return Err(CommandError::InvalidInput(format!(
                 "id must be 1 to {MAX_ID} characters; call note_list for valid ids"
             )));
@@ -195,8 +199,9 @@ impl Command for NoteDelete {
         input: NoteDeleteInput,
         cx: &Ctx<'_>,
     ) -> Result<NoteDeleteOutput, CommandError> {
+        let id = input.id.unwrap_or_default();
         let n = sqlx::query("DELETE FROM notes WHERE id = $1 AND owner = $2")
-            .bind(&input.id)
+            .bind(&id)
             .bind(cx.subject())
             .execute(cx.db()?.pool())
             .await
@@ -204,8 +209,7 @@ impl Command for NoteDelete {
             .rows_affected();
         if n == 0 {
             return Err(CommandError::NotFound(format!(
-                "no note {:?}; call note_list for valid ids",
-                input.id
+                "no note {id:?}; call note_list for valid ids"
             )));
         }
         Ok(NoteDeleteOutput { deleted: true })
@@ -259,13 +263,18 @@ mod tests {
             .is_empty());
         // Bob cannot delete Ada's note.
         let err = NoteDelete
-            .run(NoteDeleteInput { id: n.id.clone() }, &bob)
+            .run(
+                NoteDeleteInput {
+                    id: Some(n.id.clone()),
+                },
+                &bob,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, CommandError::NotFound(_)));
         assert!(
             NoteDelete
-                .run(NoteDeleteInput { id: n.id }, &ada)
+                .run(NoteDeleteInput { id: Some(n.id) }, &ada)
                 .await
                 .unwrap()
                 .deleted

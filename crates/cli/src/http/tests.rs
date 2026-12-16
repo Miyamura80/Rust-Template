@@ -226,3 +226,38 @@ fn oauth_enabled_without_the_feature_is_a_startup_error() {
         .expect("refused");
     assert!(err.contains("`oauth` cargo feature"), "{err}");
 }
+
+#[tokio::test]
+async fn shutdown_does_not_wait_forever_for_an_open_stream() {
+    use tokio::io::AsyncWriteExt;
+    // A request that never completes, like an MCP session's SSE GET.
+    let app = Router::new().route("/hang", axum::routing::get(std::future::pending::<&str>));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let grace = Duration::from_millis(300);
+    let server = tokio::spawn(serve_with_grace(
+        listener,
+        app,
+        async move {
+            let _ = stopped.await;
+        },
+        grace,
+    ));
+    let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+    conn.write_all(b"GET /hang HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    stop.send(()).unwrap();
+    // Still draining just after the signal...
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!server.is_finished(), "returned before the grace period");
+    // ...and gone soon after the grace period, though the client never left.
+    tokio::time::timeout(grace + Duration::from_secs(2), server)
+        .await
+        .expect("server still running after its grace period")
+        .unwrap()
+        .unwrap();
+    drop(conn);
+}

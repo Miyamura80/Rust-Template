@@ -11,157 +11,26 @@
 // the cargo build; E2E_DUMP=1 prints the two tools/call legs of the accept
 // round as sent and received).
 
-import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import type { Client } from "@modelcontextprotocol/client";
 import {
-	Client,
-	type ClientOptions,
-	StreamableHTTPClientTransport,
-} from "@modelcontextprotocol/client";
-
-const REPO = resolve(import.meta.dir, "../../..");
-const MODERN = "2026-07-28";
-const SDK = "@modelcontextprotocol/client";
-
-type Json = any;
-type Exchange = { req: Json; res: Json; status: number };
-type Answer = { action: "accept" | "decline" | "cancel"; content?: Json };
-
-// ---------------------------------------------------------------- server
-
-function freePort(): Promise<number> {
-	return new Promise((ok, fail) => {
-		const s = createServer();
-		s.on("error", fail);
-		s.listen(0, "127.0.0.1", () => {
-			const a = s.address();
-			s.close(() => (typeof a === "object" && a ? ok(a.port) : fail(a)));
-		});
-	});
-}
-
-function appctlPath(): string {
-	if (process.env.APPCTL) return process.env.APPCTL;
-	const b = spawnSync("cargo", ["build", "-q", "-p", "appctl"], {
-		cwd: REPO,
-		stdio: "inherit",
-	});
-	if (b.status !== 0) throw new Error("cargo build -p appctl failed");
-	const target = process.env.CARGO_TARGET_DIR ?? join(REPO, "target");
-	return join(target, "debug", "appctl");
-}
-
-const dir = mkdtempSync(join(tmpdir(), "mcp-client-e2e-"));
-const env = {
-	...process.env,
-	APP__DATABASE__URL: `sqlite://${dir}/e2e.db?mode=rwc`,
-	APP__AUTH__ENABLED: "true",
-	RUST_LOG: process.env.RUST_LOG ?? "warn",
-};
-
-function mintKey(appctl: string, user: string): string {
-	const r = spawnSync(
-		appctl,
-		[
-			"call",
-			"api_key_create",
-			"--args",
-			JSON.stringify({ user_id: user, name: "mcp-client-e2e" }),
-		],
-		{ env, encoding: "utf8" },
-	);
-	if (r.status !== 0) throw new Error(`api_key_create: ${r.stderr}`);
-	return JSON.parse(r.stdout).api_key;
-}
-
-async function startServer(appctl: string, port: number) {
-	const proc = spawn(
-		appctl,
-		["serve", "--host", "127.0.0.1", "--port", String(port)],
-		{ env, stdio: ["ignore", "inherit", "inherit"] },
-	);
-	const base = `http://127.0.0.1:${port}`;
-	for (let i = 0; i < 100; i++) {
-		if (proc.exitCode !== null) throw new Error("appctl serve exited");
-		try {
-			if ((await fetch(`${base}/healthz`)).ok) return { proc, base };
-		} catch {
-			// not listening yet
-		}
-		await Bun.sleep(100);
-	}
-	await stopServer(proc);
-	throw new Error("appctl serve did not become healthy");
-}
-
-/** Kill the server and wait for it to exit, so its database is closed. */
-async function stopServer(proc: ReturnType<typeof spawn>) {
-	if (proc.exitCode !== null || proc.signalCode !== null) return;
-	const exited = new Promise((resolve) => proc.once("exit", resolve));
-	proc.kill();
-	await exited;
-}
-
-// ---------------------------------------------------------------- client
-
-/** A real SDK client whose HTTP traffic is recorded in `wire`. */
-async function connect(
-	base: string,
-	key: string,
-	opts: { modern: boolean; elicits: boolean; answer?: () => Answer },
-) {
-	const wire: Exchange[] = [];
-	const asked: Json[] = [];
-	const recordingFetch = async (
-		url: string | URL | Request,
-		init?: RequestInit,
-	) => {
-		const res = await fetch(url, init);
-		const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
-		const type = res.headers.get("content-type") ?? "";
-		const out = type.includes("json") ? await res.clone().json() : null;
-		if (body) wire.push({ req: body, res: out, status: res.status });
-		return res;
-	};
-	const options: ClientOptions = {
-		capabilities: opts.elicits ? { elicitation: { form: {} } } : {},
-		...(opts.modern && { versionNegotiation: { mode: { pin: MODERN } } }),
-	};
-	const client = new Client({ name: "mcp-client-e2e", version: "0" }, options);
-	if (opts.elicits) {
-		client.setRequestHandler("elicitation/create", async (request: Json) => {
-			asked.push(request.params);
-			return opts.answer ? opts.answer() : { action: "cancel" };
-		});
-	}
-	const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
-		requestInit: { headers: { Authorization: `Bearer ${key}` } },
-		fetch: recordingFetch as typeof fetch,
-	});
-	await client.connect(transport);
-	return { client, wire, asked };
-}
-
-const calls = (wire: Exchange[], tool: string) =>
-	wire.filter(
-		(e) => e.req?.method === "tools/call" && e.req.params?.name === tool,
-	);
-
-async function newNote(c: Client, body: string): Promise<string> {
-	const r = await c.callTool({ name: "note_create", arguments: { body } });
-	if (r.isError) throw new Error(`note_create: ${JSON.stringify(r.content)}`);
-	return (r.structuredContent as Json).id;
-}
-
-async function noteIds(c: Client): Promise<string[]> {
-	const r = await c.callTool({ name: "note_list", arguments: {} });
-	return ((r.structuredContent as Json).notes as Json[]).map((n) => n.id);
-}
-
-const text = (r: Json) => JSON.stringify(r.content ?? r);
+	type Answer,
+	appctlPath,
+	calls,
+	connect,
+	dir,
+	freePort,
+	type Json,
+	MODERN,
+	mintKey,
+	newNote,
+	noteIds,
+	SDK,
+	startServer,
+	stopServer,
+	text,
+} from "./harness";
 
 // ---------------------------------------------------------------- scenarios
 
@@ -179,10 +48,18 @@ async function scenario(name: string, body: () => Promise<string>) {
 
 async function run(base: string, alice: string, bob: string) {
 	let answer: Answer = { action: "accept", content: { confirm: true } };
+	// The note picker (note_delete without an id) is answered by title;
+	// every other question gets `answer`.
+	let pick = "";
 	const a = await connect(base, alice, {
 		modern: true,
 		elicits: true,
-		answer: () => answer,
+		answer: (params) => {
+			const options = params.requestedSchema?.properties?.id?.oneOf;
+			if (!options) return answer;
+			const chosen = options.find((o: Json) => o.title === pick) ?? options[0];
+			return { action: "accept", content: { id: chosen.const } };
+		},
 	});
 	const version = a.client.getNegotiatedProtocolVersion();
 
@@ -266,6 +143,68 @@ async function run(base: string, alice: string, bob: string) {
 			return text(r).slice(0, 90);
 		});
 	}
+
+	await scenario(
+		"multi-question accept: pick then confirm, two rounds",
+		async () => {
+			answer = { action: "accept", content: { confirm: true } };
+			pick = "ts alpha";
+			const alpha = await newNote(a.client, "ts alpha");
+			const beta = await newNote(a.client, "ts beta");
+			const before = a.asked.length;
+			const r = await a.client.callTool({ name: "note_delete", arguments: {} });
+			check(!r.isError, `isError: ${text(r)}`);
+			check((r.structuredContent as Json)?.deleted === true, text(r));
+			const [q0, q1] = a.asked.slice(before);
+			check(a.asked.length === before + 2, "handler not called twice");
+			check(q0.message === "Which note should be deleted?", q0.message);
+			check(
+				q1.message === 'Delete note "ts alpha"? This cannot be undone.',
+				q1.message,
+			);
+			const legs = calls(a.wire, "note_delete").slice(-3);
+			const types = legs.map((e) => e.res.result.resultType);
+			check(
+				types[0] === "input_required" && types[1] === "input_required",
+				JSON.stringify(types),
+			);
+			check(types[2] !== "input_required", JSON.stringify(types));
+			for (const [i, key] of ["q0", "q1"].entries()) {
+				const [prev, next] = [legs[i], legs[i + 1]];
+				check(
+					Object.keys(prev.res.result.inputRequests).join() === key,
+					`round ${i + 1} asked ${Object.keys(prev.res.result.inputRequests)}`,
+				);
+				check(
+					next.req.params.requestState === prev.res.result.requestState,
+					"state not echoed exactly",
+				);
+				check(
+					Object.keys(next.req.params.inputResponses ?? {}).join() === key,
+					"retry answered more than the pending question",
+				);
+			}
+			const left = await noteIds(a.client);
+			check(left.includes(beta) && !left.includes(alpha), `left ${left}`);
+			return "3 tools/call legs (q0 pick, q1 confirm, result); alpha deleted";
+		},
+	);
+
+	await scenario("multi-question decline at round 2: note kept", async () => {
+		answer = { action: "decline" };
+		pick = "ts keep";
+		const id = await newNote(a.client, "ts keep");
+		const r = await a.client.callTool({ name: "note_delete", arguments: {} });
+		check(r.isError === true, `not an error: ${text(r)}`);
+		check(text(r).includes("did not confirm"), text(r));
+		check((await noteIds(a.client)).includes(id), "note was deleted");
+		check(
+			calls(a.wire, "note_delete").at(-1)?.req.params.inputResponses?.q1
+				?.action === "decline",
+			"round 2 did not carry the decline",
+		);
+		return text(r).slice(0, 90);
+	});
 
 	await scenario("headless tool (greet) on the same client", async () => {
 		const n = a.asked.length;
@@ -375,43 +314,55 @@ async function run(base: string, alice: string, bob: string) {
 				elicits: true,
 				answer: () => yes as Answer,
 			});
-			const v = l.client.getNegotiatedProtocolVersion();
-			check(v && v < MODERN, `negotiated ${v}`);
-			check(
-				l.wire.some((e) => e.req?.method === "initialize"),
-				"no initialize",
-			);
-			const id = await newNote(l.client, "legacy");
-			const r = await l.client.callTool({
-				name: "note_delete",
-				arguments: { id },
-			});
-			check(
-				!r.isError && (r.structuredContent as Json).deleted === true,
-				text(r),
-			);
-			check(l.asked.length === 0, "legacy HTTP session was elicited");
-			check(calls(l.wire, "note_delete").length === 1, "more than one leg");
-			// A requestState on an older protocol version is refused, not run
-			// headless (headless tools ignore the field: they never issue one).
-			const id2 = await newNote(l.client, "legacy state");
-			const s = await rejection(
-				l.client.request({
-					method: "tools/call",
-					params: {
-						name: "note_delete",
-						arguments: { id: id2 },
-						requestState: "x",
-					},
-				}),
-			);
-			check(
-				s.err?.code === -32602,
-				`legacy requestState: ${JSON.stringify(s)}`,
-			);
-			check((await noteIds(l.client)).includes(id2), "note was deleted");
-			await l.client.close();
-			return `protocol ${v}: headless delete, no elicitation; requestState -> ${s.err.code}`;
+			// Closed even when a check fails: an open session's SSE stream
+			// would otherwise keep the server draining at shutdown.
+			try {
+				const v = l.client.getNegotiatedProtocolVersion();
+				check(v && v < MODERN, `negotiated ${v}`);
+				check(
+					l.wire.some((e) => e.req?.method === "initialize"),
+					"no initialize",
+				);
+				const id = await newNote(l.client, "legacy");
+				const r = await l.client.callTool({
+					name: "note_delete",
+					arguments: { id },
+				});
+				check(
+					!r.isError && (r.structuredContent as Json).deleted === true,
+					text(r),
+				);
+				check(l.asked.length === 0, "legacy HTTP session was elicited");
+				check(calls(l.wire, "note_delete").length === 1, "more than one leg");
+				// A requestState on an older protocol version is refused, not run
+				// headless (headless tools ignore the field: they never issue one).
+				const id2 = await newNote(l.client, "legacy state");
+				const s = await rejection(
+					l.client.request({
+						method: "tools/call",
+						params: {
+							name: "note_delete",
+							arguments: { id: id2 },
+							requestState: "x",
+						},
+					}),
+				);
+				check(
+					s.err?.code === -32602,
+					`legacy requestState: ${JSON.stringify(s)}`,
+				);
+				check((await noteIds(l.client)).includes(id2), "note was deleted");
+				// Without an id there is nobody to ask which note.
+				const p = await l.client.callTool({
+					name: "note_delete",
+					arguments: {},
+				});
+				check(p.isError === true && text(p).includes("INVALID_INPUT"), text(p));
+				check(l.asked.length === 0, "legacy HTTP session was elicited");
+				return `protocol ${v}: headless delete, no elicitation; no id -> INVALID_INPUT; requestState -> ${s.err.code}`;
+			} finally {
+				await l.client.close();
+			}
 		},
 	);
 

@@ -22,7 +22,9 @@
 - [ ] Optional JWT acceptance on `/api/v1`, with its own audience
 - [ ] Live OAuth conformance run against a real authorization server
 - [x] Run a real 2026-07-28 client through `input_required` rounds (`make test_mcp_client_e2e`, official TS client)
-- [ ] Same rounds with a second client (Python SDK, rmcp client) and a multi-question enhancer
+- [x] Same rounds with a second client (`make test_mcp_client_e2e_py`, official Python SDK) and a multi-question enhancer (`note_delete` without an `id`)
+- [ ] Run both client e2e harnesses in an opt-in CI workflow (they need npm/PyPI)
+- [ ] rmcp's streamable-HTTP server answers a session `DELETE` with 202; the Python SDK expects 200/204 and logs "Session termination failed: 202" (the session is closed). Report upstream
 - [ ] Sampling and `roots/list` in MRTR rounds (only form elicitation today)
 - [ ] Run the nextest `fast` tier in CI
 - [x] Notes app: responsive layout so Add/Delete fit a narrow host column

@@ -27,6 +27,10 @@ changing it; the spec moves quickly.
   handshake-era sessions are accepted.
 - **stdio** via `appctl mcp` for hosts that spawn a child process (legacy/dev).
 
+On SIGTERM/SIGINT `appctl serve` stops accepting connections and gives open
+ones 10 seconds to finish. A handshake-era session's SSE `GET` stream never
+finishes by itself, so after that the server exits anyway.
+
 `mcp.allowed_hosts` / `mcp.allowed_origins` guard against DNS rebinding; set
 `APP__MCP__ALLOWED_HOSTS` (comma-separated) when deploying behind a real
 hostname.
@@ -91,6 +95,23 @@ pattern (SEP-2322) instead, which needs no back-channel, so it works on `/mcp`:
 - The enhancer runs again on every retry, and `elicit` answers by position, so
   it must ask the same questions in the same order for the same input, and
   ask before calling a mutating command (asking after one ran is refused).
+- One question per round: a call with several questions takes several rounds,
+  and earlier answers ride in the sealed `requestState`. Only the pending
+  question's answer counts, so a later round cannot change an earlier answer.
+  `note_delete` without an `id` is the example: round 1 asks which note (a
+  single-select of the caller's newest notes, built at run time with
+  `tool.elicit_with(message, schema)` from `tool.call_read("note_list", ..)`),
+  round 2 confirms that note by name, then the delete runs once.
+  `call_read` runs only read-only commands, since the enhancer re-runs before
+  every answer is in.
+
+```
+ tools/call {}                          -> input_required q0 "Which note?"  state s1
+ tools/call {} q0={id} s1               -> input_required q1 "Delete ..?"   state s2 (holds q0)
+ tools/call {} q1={confirm:true} s2     -> CallToolResult {deleted:true}    flow consumed
+ s1 or s2 replayed, or a fork of s1     -> CONFLICT when it reaches the command
+```
+
 - `requestState` is HMAC-SHA256 sealed (rmcp's `RequestStateCodec`) with a
   TTL (`McpOptions::request_state_ttl`, default 10 minutes, at most 24 hours)
   that runs from the first round: every state of one call expires by then,
@@ -116,14 +137,22 @@ pattern (SEP-2322) instead, which needs no back-channel, so it works on `/mcp`:
   (`APP__MCP__REQUEST_STATE_TTL_SECS`). A `requestState` sent with an older
   protocol version is rejected.
 
-`make test_mcp_client_e2e` checks this against a real third-party client: it
-starts `appctl serve` (auth on, throwaway SQLite) and drives `/mcp` with the
-official TypeScript client (`@modelcontextprotocol/client`, pinned in
-`crates/mcp/client_e2e/package.json`), whose driver answers `input_required`
-rounds itself. It covers accept, decline and cancel, a tampered or foreign
-`requestState`, a replayed final retry, a headless tool, a client without
-elicitation, and a 2025-11-25 session (never elicited over HTTP). It needs the
-npm registry for `bun install`, so it is not part of `make ci`.
+Two real third-party clients check this, each starting `appctl serve` (auth
+on, throwaway SQLite, free port), minting keys and recording the wire:
+
+| Target | Client | Pinned in |
+|---|---|---|
+| `make test_mcp_client_e2e` | official TypeScript SDK (`@modelcontextprotocol/client`) | `crates/mcp/client_e2e/package.json` + `bun.lock` |
+| `make test_mcp_client_e2e_py` | official Python SDK (`mcp`), run with `uv` | PEP 723 header of `crates/mcp/client_e2e_py/mrtr.py` + `mrtr.py.lock` |
+
+Both SDKs answer `input_required` rounds themselves. They cover accept through
+both rounds of the two-question `note_delete`, the one-question form, decline
+and cancel (at round 1 and round 2), a tampered or foreign `requestState`, a
+replayed final retry (and, in Python, a replayed round-1 state), a headless
+tool or a client without elicitation, and a 2025-11-25 session (never
+elicited over HTTP). They need the npm registry or PyPI, so neither is part of
+`make ci`; `make audit` checks both lockfiles. Negative control: with
+`APP__MCP__DISABLE_ENHANCERS=true` the elicitation scenarios fail.
 
 For a host that misbehaves, `mcp.disable_enhancers` serves every tool headless
 and `mcp.disable_apps` keeps enhancers but attaches no apps (env:
