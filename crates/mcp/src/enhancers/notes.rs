@@ -81,15 +81,23 @@ fn label(body: &str) -> String {
 
 /// Make every choice's label unique: two notes whose excerpts match (same
 /// opening text) both get their id appended, so the picker and the
-/// confirmation that repeats the label never show two identical rows.
+/// confirmation that repeats the label never show two identical rows. Ids
+/// are unique, so a label that would still clash (a note whose own text
+/// reads like another's suffixed label) falls back to the id alone.
 fn disambiguate(choices: &mut [(String, String)]) {
-    let mut seen = std::collections::HashMap::<String, usize>::new();
+    use std::collections::{HashMap, HashSet};
+    let mut seen = HashMap::<String, usize>::new();
     for (_, text) in choices.iter() {
         *seen.entry(text.clone()).or_default() += 1;
     }
+    let mut used = HashSet::<String>::new();
     for (id, text) in choices.iter_mut() {
         if seen[text.as_str()] > 1 {
             *text = format!("{text} (id {id})");
+        }
+        if !used.insert(text.clone()) {
+            *text = format!("(id {id})");
+            used.insert(text.clone());
         }
     }
 }
@@ -251,6 +259,16 @@ mod tests {
         assert_eq!(c[0].1, "same (id a1)");
         assert_eq!(c[1].1, "same (id b2)");
         assert_eq!(c[2].1, "other", "a unique label is left alone");
+
+        // A note whose text reads like another's suffixed label.
+        let mut c = vec![
+            ("a1".to_owned(), "same".to_owned()),
+            ("b2".to_owned(), "same".to_owned()),
+            ("c3".to_owned(), "same (id a1)".to_owned()),
+        ];
+        disambiguate(&mut c);
+        let labels: std::collections::HashSet<&str> = c.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(labels.len(), 3, "{c:?}");
     }
 
     #[test]

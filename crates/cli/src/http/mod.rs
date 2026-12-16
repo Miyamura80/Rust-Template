@@ -264,6 +264,10 @@ pub async fn run_server(
 }
 
 /// Serve until `signal`, then drain for at most `grace` before returning.
+/// Returning does not itself close connections still open at the deadline
+/// (axum runs each on its own task): `appctl serve` returns from `main`
+/// right after this, and the runtime's shutdown drops those tasks and their
+/// sockets. An embedder that keeps the runtime alive must do the same.
 async fn serve_with_grace(
     listener: tokio::net::TcpListener,
     app: Router,
@@ -287,7 +291,7 @@ async fn serve_with_grace(
             stopping.notified().await;
             tokio::time::sleep(grace).await;
         } => {
-            tracing::warn!(?grace, "connections still open after the shutdown grace period; closing them");
+            tracing::warn!(?grace, "connections still open after the shutdown grace period; exiting without them");
             Ok(())
         }
     }

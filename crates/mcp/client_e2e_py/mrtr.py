@@ -59,7 +59,8 @@ def appctl_path() -> str:
     if os.environ.get("APPCTL"):
         return os.environ["APPCTL"]
     subprocess.run(["cargo", "build", "-q", "-p", "appctl"], cwd=REPO, check=True)
-    target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
+    # Cargo resolves a relative CARGO_TARGET_DIR against its cwd (REPO).
+    target = REPO / os.environ.get("CARGO_TARGET_DIR", "target")
     return str(target / "debug" / "appctl")
 
 
