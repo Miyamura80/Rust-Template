@@ -186,6 +186,11 @@ impl McpServer {
     /// `to_tool` plus the enhancer's app declaration (`_meta.ui.resourceUri`).
     fn tool_def(&self, schema: &CommandSchema) -> Tool {
         let mut tool = to_tool(schema);
+        if let Some(e) = self.enhancer(&schema.name) {
+            let mut input = (*tool.input_schema).clone();
+            e.input_schema(&mut input);
+            tool.input_schema = std::sync::Arc::new(input);
+        }
         let app = self.enhancer(&schema.name).and_then(|e| e.app_uri());
         if let Some(uri) = app.filter(|_| self.options.apps) {
             tool.meta = Some(enhancers::app_meta(uri));

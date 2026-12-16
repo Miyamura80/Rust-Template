@@ -145,9 +145,11 @@ on, throwaway SQLite, free port), minting keys and recording the wire:
 | `make test_mcp_client_e2e` | official TypeScript SDK (`@modelcontextprotocol/client`) | `crates/mcp/client_e2e/package.json` + `bun.lock` |
 | `make test_mcp_client_e2e_py` | official Python SDK (`mcp`), run with `uv` | PEP 723 header of `crates/mcp/client_e2e_py/mrtr.py` + `mrtr.py.lock` |
 
-Both SDKs answer `input_required` rounds themselves. They cover accept through
-both rounds of the two-question `note_delete`, the one-question form, decline
-and cancel (at round 1 and round 2), a tampered or foreign `requestState`, a
+Both SDKs answer `input_required` rounds themselves. Between them they cover
+accept through both rounds of the two-question `note_delete`, the one-question
+form, declining or cancelling it (TypeScript: the one-question form and a
+decline at round 2; Python: a decline at round 1 or 2 and a cancel at round
+2), a tampered or foreign `requestState`, a
 replayed final retry (and, in Python, a replayed round-1 state), a headless
 tool or a client without elicitation, and a 2025-11-25 session (never
 elicited over HTTP). They need the npm registry or PyPI, so neither is part of

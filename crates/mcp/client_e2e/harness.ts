@@ -44,7 +44,8 @@ export function appctlPath(): string {
 		stdio: "inherit",
 	});
 	if (b.status !== 0) throw new Error("cargo build -p appctl failed");
-	const target = process.env.CARGO_TARGET_DIR ?? join(REPO, "target");
+	// Cargo resolves a relative CARGO_TARGET_DIR against its cwd (REPO).
+	const target = resolve(REPO, process.env.CARGO_TARGET_DIR ?? "target");
 	return join(target, "debug", "appctl");
 }
 
@@ -91,12 +92,22 @@ export async function startServer(appctl: string, port: number) {
 	throw new Error("appctl serve did not become healthy");
 }
 
-/** Kill the server and wait for it to exit, so its database is closed. */
+/** Kill the server and wait for it to exit, so its database is closed.
+ * SIGTERM first; if it is still running after 15 s (past its own 10 s
+ * shutdown grace), SIGKILL, so a stuck server cannot hang the run. */
 export async function stopServer(proc: ReturnType<typeof spawn>) {
 	if (proc.exitCode !== null || proc.signalCode !== null) return;
 	const exited = new Promise((resolve) => proc.once("exit", resolve));
 	proc.kill();
-	await exited;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise((resolve) => {
+		timer = setTimeout(() => resolve("late"), 15_000);
+	});
+	if ((await Promise.race([exited, late])) === "late") {
+		proc.kill("SIGKILL");
+		await exited;
+	}
+	clearTimeout(timer);
 }
 
 // ---------------------------------------------------------------- client

@@ -57,7 +57,9 @@ async function run(base: string, alice: string, bob: string) {
 		answer: (params) => {
 			const options = params.requestedSchema?.properties?.id?.oneOf;
 			if (!options) return answer;
-			const chosen = options.find((o: Json) => o.title === pick) ?? options[0];
+			const chosen = options.find((o: Json) => o.title === pick);
+			if (!chosen)
+				throw new Error(`picker has no choice titled ${JSON.stringify(pick)}`);
 			return { action: "accept", content: { id: chosen.const } };
 		},
 	});

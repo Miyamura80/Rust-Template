@@ -290,10 +290,11 @@ async def run(base: str, alice: str, bob: str) -> None:  # noqa: PLR0915
         choice["now"] = host()
         nid = await new_note(a.client, f"{tag} by id")
         before = len(a.asked)
+        legs = len(a.calls("note_delete"))
         r = await a.client.call_tool("note_delete", {"id": nid})
         assert r.structured_content == {"deleted": True}, text(r)
         assert len(a.asked) == before + 1 and nid in a.asked[-1].message
-        assert len(a.calls("note_delete")[-2:]) == 2
+        assert len(a.calls("note_delete")) == legs + 2, "one input round, then the result"
         return "one round with an id"
 
     await scenario("single-question accept (id given)", single)
@@ -336,12 +337,14 @@ async def run(base: str, alice: str, bob: str) -> None:  # noqa: PLR0915
         )
         assert t.code == INVALID_PARAMS and "requestState" in t.message, t
         b = await connect(base, bob, answer=host())
-        f = await rejected(
-            b.client.session.call_tool(
-                "note_delete", {}, input_responses=q0, request_state=state, allow_input_required=True
+        try:
+            f = await rejected(
+                b.client.session.call_tool(
+                    "note_delete", {}, input_responses=q0, request_state=state, allow_input_required=True
+                )
             )
-        )
-        await b.close()
+        finally:
+            await b.close()
         assert f.code == INVALID_PARAMS, f
         # The genuine state still works: round 2, then the delete, once.
         second = await s.call_tool(

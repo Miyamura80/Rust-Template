@@ -158,6 +158,22 @@ impl Enhancer for ConfirmNoteDelete {
         "note_delete"
     }
 
+    /// On MCP only, `id` may be left out: a client that can be asked then
+    /// picks the note. The CLI and REST API still require it.
+    fn input_schema(&self, schema: &mut rmcp::model::JsonObject) {
+        if let Some(Value::Array(req)) = schema.get_mut("required") {
+            req.retain(|f| f != "id");
+        }
+        if let Some(d) = schema
+            .get_mut("properties")
+            .and_then(|p| p.pointer_mut("/id/description"))
+        {
+            *d = json!(
+                "The `id` returned by note_create or note_list. Leave it out to have the user pick the note (clients that support elicitation)."
+            );
+        }
+    }
+
     async fn run(&self, tool: &mut EnhancedTool) -> Result<Value, CommandError> {
         if tool.can_elicit() {
             // Only an absent or null `id` opens the picker; any other
@@ -202,6 +218,26 @@ mod tests {
         let l = label(&long);
         assert_eq!(l.chars().count(), LABEL_CHARS);
         assert!(l.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn id_is_optional_on_mcp_only() {
+        let registry = engine::CommandRegistry::new();
+        let base = registry.schema("note_delete").unwrap().input_schema.clone();
+        assert_eq!(base["required"], json!(["id"]), "CLI/REST keep it: {base}");
+        let Value::Object(mut mcp) = base else {
+            panic!("object schema")
+        };
+        ConfirmNoteDelete.input_schema(&mut mcp);
+        let required = mcp.get("required").cloned().unwrap_or(json!([]));
+        assert!(
+            !required.as_array().unwrap().contains(&json!("id")),
+            "{required}"
+        );
+        assert!(mcp["properties"]["id"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Leave it out"));
     }
 
     #[test]

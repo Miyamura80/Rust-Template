@@ -230,12 +230,25 @@ fn oauth_enabled_without_the_feature_is_a_startup_error() {
 #[tokio::test]
 async fn shutdown_does_not_wait_forever_for_an_open_stream() {
     use tokio::io::AsyncWriteExt;
-    // A request that never completes, like an MCP session's SSE GET.
-    let app = Router::new().route("/hang", axum::routing::get(std::future::pending::<&str>));
+    // A request that never completes, like an MCP session's SSE GET. It
+    // reports when the server has dispatched it, so the test never races
+    // the accept loop.
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let on_entry = entered.clone();
+    let app = Router::new().route(
+        "/hang",
+        axum::routing::get(move || {
+            let on_entry = on_entry.clone();
+            async move {
+                on_entry.notify_one();
+                std::future::pending::<&str>().await
+            }
+        }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let grace = Duration::from_millis(300);
+    let grace = Duration::from_secs(1);
     let server = tokio::spawn(serve_with_grace(
         listener,
         app,
@@ -248,10 +261,11 @@ async fn shutdown_does_not_wait_forever_for_an_open_stream() {
     conn.write_all(b"GET /hang HTTP/1.1\r\nhost: x\r\n\r\n")
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    entered.notified().await;
     stop.send(()).unwrap();
-    // Still draining just after the signal...
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Still draining after the signal: the request never ends, so only the
+    // grace period can stop the server.
+    tokio::task::yield_now().await;
     assert!(!server.is_finished(), "returned before the grace period");
     // ...and gone soon after the grace period, though the client never left.
     tokio::time::timeout(grace + Duration::from_secs(2), server)
