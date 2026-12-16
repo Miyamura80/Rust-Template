@@ -18,7 +18,7 @@ use rmcp::model::{
     ElicitationSchema, InputRequest, InputRequests, InputRequiredResult, InputResponses,
     ProtocolVersion,
 };
-use rmcp::service::{ElicitationError, ElicitationSafe, Peer, RequestContext};
+use rmcp::service::{ElicitationMode, ElicitationSafe, Peer, RequestContext};
 use rmcp::RoleServer;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -268,20 +268,55 @@ impl EnhancedTool {
     where
         T: ElicitationSafe + DeserializeOwned,
     {
+        let schema = ElicitationSchema::from_type::<T>()
+            .map_err(|e| CommandError::internal("elicitation schema", e))?;
+        self.elicit_with(message, schema).await
+    }
+
+    /// [`elicit`](Self::elicit) with a schema built at run time, for a form
+    /// whose choices depend on data (a `oneOf` of the user's own records).
+    /// `T` must deserialize the form's content; the same ordering rules
+    /// apply. The schema may differ between rounds (the data can change);
+    /// the question's position may not.
+    pub async fn elicit_with<T>(
+        &mut self,
+        message: &str,
+        schema: ElicitationSchema,
+    ) -> Result<Elicited<T>, CommandError>
+    where
+        T: DeserializeOwned,
+    {
         // Attempted counts, not just succeeded: a failed mutating call may
         // still have claimed the flow, so no further round could resume.
         let ran_mutating = self.schema.mutating && !matches!(self.state, CallState::NotCalled);
+        let params = |message: &str, schema| ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message: message.to_owned(),
+            requested_schema: schema,
+        };
         match &mut self.channel {
             Channel::None => Err(CommandError::Internal(
                 "this client cannot be asked for input".into(),
             )),
-            Channel::InBand(peer) => match peer.elicit::<T>(message).await {
-                Ok(Some(v)) => Ok(Elicited::Accepted(v)),
-                Ok(None) | Err(ElicitationError::NoContent) => Ok(Elicited::Cancelled),
-                Err(ElicitationError::UserDeclined) => Ok(Elicited::Declined),
-                Err(ElicitationError::UserCancelled) => Ok(Elicited::Cancelled),
-                Err(e) => Err(CommandError::internal("elicitation", e)),
-            },
+            Channel::InBand(peer) => {
+                if !peer
+                    .supported_elicitation_modes()
+                    .contains(&ElicitationMode::Form)
+                {
+                    return Err(CommandError::Internal(
+                        "this client cannot be asked for input".into(),
+                    ));
+                }
+                let answer = peer
+                    .create_elicitation(params(message, schema))
+                    .await
+                    .map_err(|e| CommandError::internal("elicitation", e))?;
+                let answer = serde_json::to_value(answer)
+                    .map_err(|e| CommandError::internal("elicitation answer", e))?;
+                parse_answer::<T>(&answer).ok_or_else(|| {
+                    CommandError::internal("elicitation", "the answer does not fit the form")
+                })
+            }
             Channel::Rounds(r) => {
                 if ran_mutating {
                     return Err(CommandError::internal(
@@ -306,18 +341,30 @@ impl EnhancedTool {
                             "too many rounds of questions; call the tool again".into(),
                         ));
                     }
-                    let schema = ElicitationSchema::from_type::<T>()
-                        .map_err(|e| CommandError::internal("elicitation schema", e))?;
-                    let request = ElicitRequest::new(ElicitRequestParams::FormElicitationParams {
-                        meta: None,
-                        message: message.to_owned(),
-                        requested_schema: schema,
-                    });
+                    let request = ElicitRequest::new(params(message, schema));
                     r.pending = Some((key, InputRequest::Elicitation(request)));
                 }
                 Err(CommandError::Internal(AWAITING_INPUT.into()))
             }
         }
+    }
+
+    /// Run another read-only command as the same caller, e.g. to offer the
+    /// user's own records as choices before asking. Refused for a mutating
+    /// command: an enhancer re-runs on every round, so only reads may run
+    /// before the last answer is in.
+    pub async fn call_read(&self, name: &str, input: Value) -> Result<Value, CommandError> {
+        let mutating = self.registry.schema(name).is_none_or(|s| s.mutating);
+        if mutating {
+            return Err(CommandError::internal(
+                "enhancer",
+                format!("call_read({name}) needs a registered read-only command"),
+            ));
+        }
+        let cx = Ctx::new(&self.caps)
+            .with_request_id(self.request_id.clone())
+            .with_identity(self.identity.clone());
+        self.registry.call(Surface::Mcp, name, input, &cx).await
     }
 
     /// The `InputRequiredResult` that ends this round, if the enhancer asked

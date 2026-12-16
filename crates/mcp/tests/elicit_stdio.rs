@@ -35,10 +35,24 @@ impl ClientHandler for Host {
         request: ElicitRequestParams,
         _context: RequestContext<RoleClient>,
     ) -> Result<ElicitResult, ErrorData> {
-        if let ElicitRequestParams::FormElicitationParams { message, .. } = &request {
-            assert!(message.starts_with("Delete note"), "{message}");
-        }
         self.asked.fetch_add(1, Ordering::SeqCst);
+        let ElicitRequestParams::FormElicitationParams {
+            message,
+            requested_schema,
+            ..
+        } = &request
+        else {
+            panic!("not a form: {request:?}");
+        };
+        if message.starts_with("Which note") {
+            // The picker: choose its first option.
+            let schema = serde_json::to_value(requested_schema).unwrap();
+            let first = schema["properties"]["id"]["oneOf"][0]["const"].clone();
+            return Ok(
+                ElicitResult::new(ElicitationAction::Accept).with_content(json!({ "id": first }))
+            );
+        }
+        assert!(message.starts_with("Delete note"), "{message}");
         let r = ElicitResult::new(self.action.clone());
         Ok(if matches!(self.action, ElicitationAction::Accept) {
             r.with_content(json!({ "confirm": self.confirm }))
@@ -67,8 +81,13 @@ async fn connect(host: Host) -> RunningService<RoleClient, Host> {
     host.serve(c).await.unwrap()
 }
 
-/// Create a note, try to delete it; returns (delete result, notes left).
-async fn try_delete(action: ElicitationAction, confirm: bool) -> (Value, usize, usize) {
+/// Create a note, try to delete it (by id, or picked when `by_id` is
+/// false); returns (delete result, notes left, questions asked).
+async fn try_delete_by(
+    action: ElicitationAction,
+    confirm: bool,
+    by_id: bool,
+) -> (Value, usize, usize) {
     let asked = Arc::new(AtomicUsize::new(0));
     let client = connect(Host {
         action,
@@ -83,10 +102,13 @@ async fn try_delete(action: ElicitationAction, confirm: bool) -> (Value, usize, 
         .await
         .unwrap();
     let id = created.structured_content.unwrap()["id"].clone();
+    let input = if by_id {
+        json!({ "id": id })
+    } else {
+        json!({})
+    };
     let deleted = client
-        .call_tool(
-            CallToolRequestParams::new("note_delete").with_arguments(args(json!({"id": id}))),
-        )
+        .call_tool(CallToolRequestParams::new("note_delete").with_arguments(args(input)))
         .await
         .unwrap();
     let listed = client
@@ -103,6 +125,22 @@ async fn try_delete(action: ElicitationAction, confirm: bool) -> (Value, usize, 
         left,
         asked.load(Ordering::SeqCst),
     )
+}
+
+async fn try_delete(action: ElicitationAction, confirm: bool) -> (Value, usize, usize) {
+    try_delete_by(action, confirm, true).await
+}
+
+#[tokio::test]
+async fn picked_then_confirmed_delete_asks_twice_in_band() {
+    let (r, left, asked) = try_delete_by(ElicitationAction::Accept, true, false).await;
+    assert_eq!(asked, 2);
+    assert_eq!(r["structuredContent"]["deleted"], true, "{r}");
+    assert_eq!(left, 0);
+    let (r, left, asked) = try_delete_by(ElicitationAction::Decline, false, false).await;
+    assert_eq!(asked, 2);
+    assert!(r.to_string().contains("did not confirm"), "{r}");
+    assert_eq!(left, 1);
 }
 
 #[tokio::test]

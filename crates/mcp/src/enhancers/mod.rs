@@ -64,6 +64,12 @@ pub trait Enhancer: Send + Sync + 'static {
         None
     }
 
+    /// Adjust this tool's `inputSchema` as served on `tools/list`. MCP only:
+    /// the CLI and REST API keep the command's own schema. Use it when the
+    /// enhancer accepts input the command alone would reject (e.g. a field
+    /// it can ask the user for). Default: unchanged.
+    fn input_schema(&self, _schema: &mut rmcp::model::JsonObject) {}
+
     /// Produce the tool's structured output. Call `tool.call()` to run the
     /// pure command; everything else is MCP presentation.
     async fn run(&self, tool: &mut EnhancedTool) -> Result<Value, CommandError>;

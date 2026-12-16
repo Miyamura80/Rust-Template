@@ -34,7 +34,7 @@ help: ## Show this help message
 ########################################################
 
 ### App
-.PHONY: run build build-release dev build_apps test_apps test_mcp_client_e2e gen_tool_docs tool_surface_docs_check
+.PHONY: run build build-release dev build_apps test_apps test_mcp_client_e2e test_mcp_client_e2e_py gen_tool_docs tool_surface_docs_check
 
 run: ## Run the HTTP API server (appctl serve)
 	cargo run -p appctl -- serve
@@ -163,6 +163,12 @@ test_mcp_client_e2e: ## Drive /mcp with the official MCP TypeScript client: 2026
 	@echo "$(YELLOW)🧪 MCP client e2e ($(CLIENT_E2E))...$(RESET)"
 	cd $(CLIENT_E2E) && bun install --frozen-lockfile && bun run e2e
 
+CLIENT_E2E_PY := crates/mcp/client_e2e_py
+
+test_mcp_client_e2e_py: ## Same rounds with the official MCP Python SDK (uv, PEP 723 script + lockfile; builds appctl; NOT in make ci)
+	@echo "$(YELLOW)🧪 MCP client e2e ($(CLIENT_E2E_PY))...$(RESET)"
+	cd $(CLIENT_E2E_PY) && uv run --locked mrtr.py
+
 gen_tool_docs: ## Regenerate the MCP tool reference (docs/content/docs/tools.mdx) from the registry
 	UPDATE_TOOL_DOCS=1 cargo test -q -p app-mcp --test tool_docs
 
@@ -228,6 +234,15 @@ audit: ## Audit dependencies for vulnerabilities
 	@echo "$(YELLOW)🔍 Auditing frontend dependencies...$(RESET)"
 	bun audit  # root lockfile also covers the docs workspace
 	@for d in $(APPS) $(CLIENT_E2E); do echo "$(YELLOW)🔍 $$d$(RESET)"; (cd $$d && bun audit) || exit 1; done
+	@echo "$(YELLOW)🔍 $(CLIENT_E2E_PY) (PyPI advisories)$(RESET)"
+	@if command -v uv > /dev/null 2>&1; then \
+		req=$$(mktemp) && trap 'rm -f "$$req"' EXIT && \
+		(cd $(CLIENT_E2E_PY) && uv export -q --script mrtr.py --locked --format requirements.txt) > "$$req" \
+			|| { echo "$(RED)uv export failed: is mrtr.py.lock stale?$(RESET)"; exit 1; }; \
+		uvx -q pip-audit@2.10.1 --disable-pip -r "$$req" || exit 1; \
+	else \
+		echo "$(YELLOW)⚠️ uv not installed. Skipping the Python e2e client audit.$(RESET)"; \
+	fi
 	@echo "$(YELLOW)🔍 Auditing Rust dependencies...$(RESET)"
 	@if command -v cargo-deny > /dev/null 2>&1; then \
 		cargo deny check; \
