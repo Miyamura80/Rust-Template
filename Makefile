@@ -236,8 +236,10 @@ audit: ## Audit dependencies for vulnerabilities
 	@for d in $(APPS) $(CLIENT_E2E); do echo "$(YELLOW)🔍 $$d$(RESET)"; (cd $$d && bun audit) || exit 1; done
 	@echo "$(YELLOW)🔍 $(CLIENT_E2E_PY) (PyPI advisories)$(RESET)"
 	@if command -v uv > /dev/null 2>&1; then \
-		cd $(CLIENT_E2E_PY) && uv export -q --script mrtr.py --locked --format requirements.txt \
-			| uvx -q pip-audit@2.10.1 --disable-pip -r /dev/stdin || exit 1; \
+		req=$$(mktemp) && trap 'rm -f "$$req"' EXIT && \
+		(cd $(CLIENT_E2E_PY) && uv export -q --script mrtr.py --locked --format requirements.txt) > "$$req" \
+			|| { echo "$(RED)uv export failed: is mrtr.py.lock stale?$(RESET)"; exit 1; }; \
+		uvx -q pip-audit@2.10.1 --disable-pip -r "$$req" || exit 1; \
 	else \
 		echo "$(YELLOW)⚠️ uv not installed. Skipping the Python e2e client audit.$(RESET)"; \
 	fi

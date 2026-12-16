@@ -79,6 +79,21 @@ fn label(body: &str) -> String {
     }
 }
 
+/// Make every choice's label unique: two notes whose excerpts match (same
+/// opening text) both get their id appended, so the picker and the
+/// confirmation that repeats the label never show two identical rows.
+fn disambiguate(choices: &mut [(String, String)]) {
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for (_, text) in choices.iter() {
+        *seen.entry(text.clone()).or_default() += 1;
+    }
+    for (id, text) in choices.iter_mut() {
+        if seen[text.as_str()] > 1 {
+            *text = format!("{text} (id {id})");
+        }
+    }
+}
+
 /// A single-select form over `(id, excerpt)` pairs.
 fn pick_schema(choices: &[(String, String)]) -> Result<ElicitationSchema, CommandError> {
     let one_of: Vec<Value> = choices
@@ -108,7 +123,7 @@ impl ConfirmNoteDelete {
         let listed = tool
             .call_read("note_list", json!({ "limit": PICK_LIMIT }))
             .await?;
-        let choices: Vec<(String, String)> = listed["notes"]
+        let mut choices: Vec<(String, String)> = listed["notes"]
             .as_array()
             .into_iter()
             .flatten()
@@ -117,6 +132,7 @@ impl ConfirmNoteDelete {
         if choices.is_empty() {
             return Err(CommandError::NotFound("you have no notes to delete".into()));
         }
+        disambiguate(&mut choices);
         let picked = tool
             .elicit_with::<PickNote>("Which note should be deleted?", pick_schema(&choices)?)
             .await?;
@@ -144,11 +160,15 @@ impl Enhancer for ConfirmNoteDelete {
 
     async fn run(&self, tool: &mut EnhancedTool) -> Result<Value, CommandError> {
         if tool.can_elicit() {
-            let given = tool
-                .input
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            // Only an absent or null `id` opens the picker; any other
+            // non-string is a malformed call, not a request to choose.
+            let given = match tool.input.get("id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) => Some(id.clone()),
+                Some(_) => {
+                    return Err(CommandError::InvalidInput("`id` must be a string".into()));
+                }
+            };
             let shown = match given {
                 Some(id) => id,
                 None => {
@@ -182,6 +202,19 @@ mod tests {
         let l = label(&long);
         assert_eq!(l.chars().count(), LABEL_CHARS);
         assert!(l.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn matching_excerpts_get_distinct_labels() {
+        let mut c = vec![
+            ("a1".to_owned(), "same".to_owned()),
+            ("b2".to_owned(), "same".to_owned()),
+            ("c3".to_owned(), "other".to_owned()),
+        ];
+        disambiguate(&mut c);
+        assert_eq!(c[0].1, "same (id a1)");
+        assert_eq!(c[1].1, "same (id b2)");
+        assert_eq!(c[2].1, "other", "a unique label is left alone");
     }
 
     #[test]

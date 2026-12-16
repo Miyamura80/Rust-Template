@@ -318,3 +318,46 @@ async fn no_notes_or_no_elicitation_fails_without_a_question() {
     assert!(r.to_string().contains("INVALID_INPUT"), "{r}");
     assert_eq!(bodies(&app, "alice").await, ["alpha"]);
 }
+
+#[tokio::test]
+async fn notes_with_the_same_opening_text_are_told_apart() {
+    let app = app().await;
+    let head = "Agenda: quarterly planning with the whole team, then the client decisions";
+    let first = note(&app, "alice", &format!("{head} for Acme")).await;
+    note(&app, "alice", &format!("{head} for Globex")).await;
+
+    let (_, q0, _) = question(&call(&app, "alice", Client::Elicits, pick(None, None)).await);
+    let titles: Vec<&str> = q0["requestedSchema"]["properties"]["id"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles.len(), 2);
+    assert_ne!(titles[0], titles[1], "{q0}");
+
+    let (_, _, q1, _) = pick_then_ask(&app, &first).await;
+    let msg = q1["message"].as_str().unwrap();
+    assert!(
+        msg.contains(&first),
+        "the confirmation names which one: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn a_non_string_id_is_rejected_without_a_question() {
+    let app = app().await;
+    note(&app, "alice", "alpha").await;
+    for bad in [json!(123), json!(true), json!(["x"])] {
+        let r = call(
+            &app,
+            "alice",
+            Client::Elicits,
+            json!({ "name": "note_delete", "arguments": { "id": bad } }),
+        )
+        .await;
+        assert_ne!(r["result"]["resultType"], "input_required", "{r}");
+        assert!(r.to_string().contains("INVALID_INPUT"), "{r}");
+    }
+    assert_eq!(bodies(&app, "alice").await, ["alpha"]);
+}
