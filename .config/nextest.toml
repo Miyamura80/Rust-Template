@@ -5,8 +5,10 @@
 #   make test_nondeterministic  --profile nondeterministic  nondeterministic only
 #   make test_flaky             --profile fast, repeated    flakiness detection
 #
+# CI (.github/workflows/rust_checks.yaml) runs fast, then slow, then
+# nondeterministic, then doctests (`cargo test --doc`; nextest skips them).
 # `make test` (plain `cargo test --workspace`, doctests included) still runs
-# everything and is what `make ci` and CI use.
+# everything in one go and is what `make ci` uses.
 #
 # How a test lands in a tier, without editing anyone else's test file:
 #   - by name: its fn, or any module on its path, starts with `slow_` or
