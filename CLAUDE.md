@@ -139,16 +139,3 @@ skill and `.claude/rules/codex-claude-sync.md`.
 ## Runbooks
 
 Operational runbooks live in `docs/runbooks/`. After resolving a difficult issue that required significant back-and-forth or investigation, ask the user: "Should I add a runbook for this?" and if yes, create a new markdown file in `docs/runbooks/` documenting the symptoms, root cause, and resolution steps.
-
----
-
-## Automated Translation (Jules Sync)
-
-Docs under `docs/content/` are auto-translated by the **Jules Translation Sync**
-workflow (`.github/workflows/jules-sync-translations.yml`). Do NOT manually
-translate doc files - edit the English source and the workflow will update all
-locales (`zh`, `es`, `ja`).
-
-See [`docs/translation-guide.md`](docs/translation-guide.md) for the full
-glossary, file naming conventions, and translation rules.
-See [`docs/ops.md`](docs/ops.md) for operational runbook and failure modes.
