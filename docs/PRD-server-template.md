@@ -407,7 +407,7 @@ declared source-of-truth file (`crates/cli/src/init/config.rs`).
   (e.g. `crates/assetgen`, a `[[bin]]`). Keep `make banner`/`logo` (still needs
   `APP__GEMINI_API_KEY`). Repoint output paths (logos → `docs/public/`, banner →
   `media/`) since they no longer serve desktop icons.
-- **Keep the `docs/` Next.js site** and its Jules translation workflow - it's
+- **Keep the `docs/` Next.js site** (English only; the Jules translation workflow was later removed) - it's
   backend-independent. Reframe its content from Tauri to server/CLI.
 - Add a **`Dockerfile`** for the server (§13).
 - Clean orphan `crates/onboard/` (delete, or promote to a real crate).
@@ -459,7 +459,7 @@ All prior open questions are now decided (see §13 for the packaging detail):
 - **Release:** `cargo-dist` - cross-platform binaries + installers, replacing
   `release.yml`.
 - **asset-gen:** kept, relocated out of `src-tauri` into its own crate.
-- **docs site:** kept (reframed Tauri → server); Jules translation workflow stays.
+- **docs site:** kept (reframed Tauri → server), English only.
 - **Dockerfile:** added, for the server.
 - **Frontend:** convert the existing React/Vite app to a `fetch`-based `/api/v1`
   client (Phase 6) - not slimmed, not removed.

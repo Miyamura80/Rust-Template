@@ -6,14 +6,5 @@ export const { GET } = createFromSource(source, {
 		en: {
 			language: "english",
 		},
-		zh: {
-			language: "mandarin",
-		},
-		es: {
-			language: "spanish",
-		},
-		ja: {
-			language: "japanese",
-		},
 	},
 });
