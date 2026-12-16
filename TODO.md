@@ -21,7 +21,8 @@
 - [ ] Shared rate-limit buckets across replicas (e.g. Redis)
 - [ ] Optional JWT acceptance on `/api/v1`, with its own audience
 - [ ] Live OAuth conformance run against a real authorization server
-- [ ] Run a real 2026-07-28 client (MCPJam, rmcp client) through `input_required` rounds
+- [x] Run a real 2026-07-28 client through `input_required` rounds (`make test_mcp_client_e2e`, official TS client)
+- [ ] Same rounds with a second client (Python SDK, rmcp client) and a multi-question enhancer
 - [ ] Sampling and `roots/list` in MRTR rounds (only form elicitation today)
 - [ ] Run the nextest `fast` tier in CI
 - [x] Notes app: responsive layout so Add/Delete fit a narrow host column

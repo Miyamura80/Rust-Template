@@ -22,6 +22,7 @@ make test_apps          # MCP App frontends (crates/mcp/apps/*); make build_apps
 make test_fast          # Test tiers via nextest (.config/nextest.toml): test_slow, test_nondeterministic, test_flaky
 make test_postgres      # Rust tests on Postgres (TEST_DATABASE_URL=postgres://...)
 make test_apps_e2e      # Opt-in: real ChatGPT app vs /mcp (see chatgpt-app-e2e skill); not in make ci
+make test_mcp_client_e2e  # Opt-in: official TS MCP client vs /mcp, 2026-07-28 elicitation rounds; not in make ci
 make init PROFILE=... DRY_RUN=1  # Onboard the template into a real project
 ```
 
