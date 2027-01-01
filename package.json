@@ -36,7 +36,7 @@
 		"@biomejs/biome": "2.4.5",
 		"@types/react": "^19.2.17",
 		"@types/react-dom": "^19.2.3",
-		"@vitejs/plugin-react": "^5.1.4",
+		"@vitejs/plugin-react": "^6.4.0",
 		"dependency-cruiser": "^18.1.0",
 		"knip": "^5.85.0",
 		"typescript": "~5.9.3",
